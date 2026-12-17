@@ -1,0 +1,121 @@
+{
+  "version": "1",
+  "sources": [
+    "Official BMTC Portal & TTMC Hub Directory (https://mybmtc.karnataka.gov.in)",
+    "BMTC Static GTFS stops.txt & translations.txt (Bengaluru feed)",
+    "Bengaluru Major Bus Terminals & TTMCs reference (docs/sources.md)"
+  ],
+  "groups": [
+    {
+      "canonical": "Kempegowda Bus Station(Majestic/KBS)",
+      "secondary": ["majestic", "kempegowda bus station"],
+      "area_hint": "Majestic / Central",
+      "aliases": ["majestic", "kbs", "kempegowda", "kempegowda bus station", "ಮೆಜೆಸ್ಟಿಕ್", "ಕೆಬಿಎಸ್", "ಕೆಂಪೇಗೌಡ ಬಸ್ ನಿಲ್ದಾಣ"]
+    },
+    {
+      "canonical": "KR Market",
+      "area_hint": "City Market / Kalasipalya",
+      "aliases": ["kr market", "krishnarajendra market", "city market", "kalasipalya", "k r market", "ಕೆಆರ್ ಮಾರುಕಟ್ಟೆ"]
+    },
+    {
+      "canonical": "Shivajinagara Bus Station",
+      "area_hint": "Shivajinagar / Cantonment",
+      "aliases": ["shivajinagar", "shivaji nagar", "shivajinagara", "ಶಿವಾಜಿನಗರ"]
+    },
+    {
+      "canonical": "Central Silk Board",
+      "area_hint": "HSR / BTM / Outer Ring Road",
+      "aliases": ["silk board", "silkboard", "csb", "central silk board", "ಸಿಲ್ಕ್ ಬೋರ್ಡ್"]
+    },
+    {
+      "canonical": "Hebbala",
+      "area_hint": "North ORR / Airport Rd",
+      "aliases": ["hebbal", "hebbala", "ಹೆಬ್ಬಾಳ"]
+    },
+    {
+      "canonical": "Electronic City",
+      "area_hint": "Hosur Road South",
+      "aliases": ["electronic city", "ecity", "e city", "e-city", "ಎಲೆಕ್ಟ್ರಾನಿಕ್ ಸಿಟಿ"]
+    },
+    {
+      "canonical": "Kempegowda International Airport",
+      "area_hint": "Devanahalli / KIA",
+      "aliases": ["airport", "kia", "kial", "bial", "blr airport", "kempegowda airport", "international airport", "ಏರ್ಪೋರ್ಟ್", "ವಿಮಾನ ನಿಲ್ದಾಣ"]
+    },
+    {
+      "canonical": "ITPL",
+      "secondary": ["Kadugodi Bus Stand", "Hope Farm"],
+      "area_hint": "Whitefield / ITPL",
+      "aliases": ["whitefield", "itpl", "hope farm", "hopefarm", "ವೈಟ್‌ಫೀಲ್ಡ್", "ಐಟಿಪಿಎಲ್"]
+    },
+    {
+      "canonical": "Kadugodi Bus Stand",
+      "secondary": ["ITPL"],
+      "area_hint": "Kadugodi / Whitefield East",
+      "aliases": ["kadugodi", "ಕಾಡುಗೋಡಿ"]
+    },
+    {
+      "canonical": "Yeshwanthapura Bus Station",
+      "area_hint": "Yeshwanthpur / NW",
+      "aliases": ["yeshwanthpur", "yeshwantpur", "yeshwanthapura", "ypr", "ಯಶವಂತಪುರ"]
+    },
+    {
+      "canonical": "Banashankari Bus Station",
+      "area_hint": "Banashankari / South",
+      "aliases": ["banashankari", "bsk", "banashankari ttmc", "ಬನಶಂಕರಿ"]
+    },
+    {
+      "canonical": "Shanthinagara Bus Stand",
+      "area_hint": "Shanthinagar / Double Rd",
+      "aliases": ["shanthinagar", "shantinagar", "shanthinagara", "shn", "ಶಾಂತಿನಗರ"]
+    },
+    {
+      "canonical": "Kengeri Bus Station",
+      "secondary": ["Kengeri Metro Station", "Kengeri Railway Station"],
+      "area_hint": "Kengeri / Mysore Rd",
+      "aliases": ["kengeri", "kengeri ttmc", "ಕೆಂಗೇರಿ"]
+    },
+    {
+      "canonical": "Dr BR Ambedkar Bus Terminal (Domlur)",
+      "secondary": ["Domlur"],
+      "area_hint": "Domlur / Inner Ring Rd",
+      "aliases": ["domlur", "domlur ttmc", "ದೊಮ್ಮಲೂರು"]
+    },
+    {
+      "canonical": "Vijayanagara Bus Station",
+      "secondary": ["Vijayanagara"],
+      "area_hint": "Vijayanagar / West",
+      "aliases": ["vijayanagar", "vijaya nagar", "vijayanagara", "ವಿಜಯನಗರ"]
+    },
+    {
+      "canonical": "Indiranagara Metro Station",
+      "secondary": ["Indiranagara"],
+      "area_hint": "Indiranagar / 100ft Rd",
+      "aliases": ["indiranagar", "indira nagar", "indiranagara", "ಇಂದಿರಾನಗರ"]
+    },
+    {
+      "canonical": "Tin Factory",
+      "secondary": ["CS-KR Puram Railway Station"],
+      "area_hint": "KR Puram / Old Madras Rd",
+      "aliases": ["kr puram", "k r puram", "krpuram", "tin factory", "tinfactory", "ಕೆಆರ್ ಪುರಂ", "ಟಿನ್ ಫ್ಯಾಕ್ಟರಿ"]
+    },
+    {
+      "canonical": "Marathahalli",
+      "secondary": ["Marathahalli Bridge"],
+      "area_hint": "Marathahalli / East ORR",
+      "aliases": ["marathahalli", "marathalli", "marthahalli", "ಮಾರತ್ತಹಳ್ಳಿ"]
+    },
+    {
+      "canonical": "9th Block Jayanagara",
+      "secondary": ["Jayanagara 4th Block", "East End Jayanagara"],
+      "area_hint": "Jayanagar / South",
+      "aliases": ["jayanagar", "jaya nagar", "jayanagara", "ಜಯನಗರ"]
+    },
+    {
+      "canonical": "Yelahanka Old Town",
+      "secondary": ["Yelahanka"],
+      "area_hint": "Yelahanka / North",
+      "aliases": ["yelahanka", "ylk", "ಯಲಹಂಕ"]
+    }
+  ]
+}

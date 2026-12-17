@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+frontend/node_modules/
+frontend/dist/
+dist/
+gtfs/
+data/
+.env
+frontend/public/assets/models-private/

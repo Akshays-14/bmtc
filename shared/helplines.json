@@ -1,0 +1,62 @@
+{
+  "disclaimer_key": "sos_disclaimer",
+  "contacts": [
+    {
+      "id": "erss",
+      "label_en": "National / Karnataka Emergency (ERSS)",
+      "label_kn": "ರಾಷ್ಟ್ರೀಯ / ಕರ್ನಾಟಕ ತುರ್ತು ಸಹಾಯವಾಣಿ (ERSS)",
+      "number": "112",
+      "tel": "tel:112",
+      "verified": true,
+      "source": "myscheme.gov.in & Karnataka Police / NIC directory"
+    },
+    {
+      "id": "women_181",
+      "label_en": "Women's Helpline (24x7)",
+      "label_kn": "ಮಹಿಳಾ ಸಹಾಯವಾಣಿ (24x7)",
+      "number": "181",
+      "tel": "tel:181",
+      "verified": true,
+      "source": "Karnataka / NIC Women Helpline directory"
+    },
+    {
+      "id": "women_1091",
+      "label_en": "Women Police Helpline",
+      "label_kn": "ಮಹಿಳಾ ಪೊಲೀಸ್ ಸಹಾಯವಾಣಿ",
+      "number": "1091",
+      "tel": "tel:1091",
+      "verified": true,
+      "source": "Karnataka NIC district directory"
+    },
+    {
+      "id": "police_100",
+      "label_en": "Bengaluru City Police Control Room",
+      "label_kn": "ಬೆಂಗಳೂರು ನಗರ ಪೊಲೀಸ್ ನಿಯಂತ್ರಣ ಕೊಠಡಿ",
+      "number": "100",
+      "tel": "tel:100",
+      "verified": true,
+      "source": "Karnataka NIC district directory"
+    },
+    {
+      "id": "bmtc_ctrl",
+      "label_en": "BMTC Control Room / General Enquiry",
+      "label_kn": "ಬಿಎಂಟಿಸಿ ನಿಯಂತ್ರಣ ಕೊಠಡಿ / ವಿಚಾರಣೆ",
+      "number": "080-22483777",
+      "tel": "tel:08022483777",
+      "verified": true,
+      "source": "mybmtc.karnataka.gov.in & official BMTC listings"
+    }
+  ],
+  "unverified_hidden": [
+    {
+      "label": "BMTC WhatsApp Support",
+      "number": "77609 91212",
+      "reason": "Single directory listing (indiacustomercare.com); hidden from UI until verified on primary BMTC portal"
+    }
+  ],
+  "feedback_links": {
+    "portal": "https://mybmtc.karnataka.gov.in",
+    "grievance_portal": "http://crm.mybmtc.com/",
+    "complaints_email": "mailto:complaints@mybmtc.com"
+  }
+}

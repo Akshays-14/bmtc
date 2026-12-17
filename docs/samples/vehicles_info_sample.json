@@ -1,0 +1,146 @@
+{
+  "t": 1797190396,
+  "network": "bengaluru",
+  "about": "What is known of each bus beyond GTFS-Realtime, keyed by its vehicle.id in vehicle_positions.pb: ac, electric, low_floor (a ramp: wheelchair accessible), service (the operator's service class), operator, depot, status (waiting_for_next_trip, in_depot, no_trip), route (as shown on the bus), working (the map's route variant), next_stop and next_stop_eta / next_stop_at (the operator's own), trip (scheduled, new or none). A key is left out when not known.",
+  "v": {
+    "KA51AL5367": {
+      "working": "BMTC:e7f6c900c54f",
+      "trip": "new"
+    },
+    "KA01AR0378": {
+      "ac": true,
+      "service": "Vayu Vajra (airport)",
+      "working": "BMTC:12674682b109",
+      "trip": "scheduled"
+    },
+    "KA57F5870": {
+      "working": "BMTC:6362a314ad95",
+      "trip": "scheduled"
+    },
+    "KA57F5913": {
+      "service": "Callbus / shuttle",
+      "working": "BMTC:533924bd98ac~1",
+      "trip": "scheduled"
+    },
+    "KA57F1779": {
+      "ac": true,
+      "service": "Vayu Vajra (airport)",
+      "working": "BMTC:597d69a7214a",
+      "trip": "none"
+    },
+    "KA01AR4669": {
+      "ac": true,
+      "service": "Vayu Vajra (airport)",
+      "working": "BMTC:e0dc918c7688",
+      "trip": "none"
+    },
+    "KA01AQ9972": {
+      "ac": true,
+      "service": "Vayu Vajra (airport)",
+      "working": "BMTC:16a18d176d54~1",
+      "trip": "none"
+    },
+    "KA57F5278": {
+      "working": "BMTC:944bfbb606a9",
+      "trip": "new"
+    },
+    "KA01AR3916": {
+      "ac": true,
+      "service": "Vayu Vajra (airport)",
+      "working": "BMTC:4ed3d7b573c2~1",
+      "trip": "none"
+    },
+    "KA57F1842": {
+      "ac": true,
+      "service": "Vayu Vajra (airport)",
+      "working": "BMTC:879cdad2403a~1",
+      "trip": "scheduled"
+    },
+    "KA01AR4667": {
+      "ac": true,
+      "service": "Vayu Vajra (airport)",
+      "working": "BMTC:7422aea696cb~1",
+      "trip": "none"
+    },
+    "KA57F2385": {
+      "ac": true,
+      "service": "Vayu Vajra (airport)",
+      "working": "BMTC:597d69a7214a",
+      "trip": "scheduled"
+    },
+    "KA01AQ9970": {
+      "ac": true,
+      "service": "Vayu Vajra (airport)",
+      "working": "BMTC:184dd147af84",
+      "trip": "scheduled"
+    },
+    "KA57F2243": {
+      "ac": true,
+      "service": "Vayu Vajra (airport)",
+      "working": "BMTC:597d69a7214a~1",
+      "trip": "none"
+    },
+    "KA57F1205": {
+      "ac": true,
+      "service": "Vajra (AC)",
+      "working": "c:V-500D",
+      "trip": "none"
+    },
+    "KA57F5912": {
+      "service": "Callbus / shuttle",
+      "working": "BMTC:533924bd98ac",
+      "trip": "none"
+    },
+    "KA01AR1163": {
+      "ac": true,
+      "service": "Vajra (AC)",
+      "working": "BMTC:15313d791ee0",
+      "trip": "new"
+    },
+    "KA57F1789": {
+      "ac": true,
+      "service": "Vayu Vajra (airport)",
+      "working": "BMTC:597d69a7214a~1",
+      "trip": "scheduled"
+    },
+    "KA57F4406": {
+      "service": "Depot run",
+      "working": "BMTC:4dfb2d920387",
+      "trip": "new"
+    },
+    "KA57F1780": {
+      "ac": true,
+      "service": "Vayu Vajra (airport)",
+      "status": "no_trip",
+      "working": "BMTC:879cdad2403a~1",
+      "trip": "none"
+    },
+    "KA57F4054": {
+      "working": "BMTC:d6cd5a9e0133~1",
+      "trip": "new"
+    },
+    "KA57F2179": {
+      "ac": true,
+      "service": "Vayu Vajra (airport)",
+      "working": "BMTC:b3411e4eb577",
+      "trip": "none"
+    },
+    "KA57F4706": {
+      "service": "Express",
+      "working": "BMTC:cd73b94d4e80",
+      "trip": "new"
+    },
+    "KA01AR4186": {
+      "ac": true,
+      "service": "Vayu Vajra (airport)",
+      "working": "BMTC:c044fd92ae59",
+      "trip": "none"
+    },
+    "KA57F2311": {
+      "ac": true,
+      "service": "Vajra (AC)",
+      "working": "BMTC:5ec999e42040",
+      "trip": "new"
+    }
+  }
+}

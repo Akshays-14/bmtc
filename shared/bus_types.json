@@ -1,0 +1,107 @@
+{
+  "bus_types": {
+    "ordinary": {
+      "label": "Ordinary",
+      "label_kn": "ಸಾಮಾನ್ಯ",
+      "color": "#dc2626",
+      "fare_category": "ordinary",
+      "default_tags": []
+    },
+    "old_non_lowfloor": {
+      "label": "Non-Low-Floor",
+      "label_kn": "ಹಳೆಯ ಬಸ್",
+      "color": "#ea580c",
+      "fare_category": "ordinary",
+      "default_tags": ["non_low_floor"]
+    },
+    "low_floor": {
+      "label": "Low Floor",
+      "label_kn": "ಲೋ-ಫ್ಲೋರ್",
+      "color": "#0d9488",
+      "fare_category": "ordinary",
+      "default_tags": ["low_floor"]
+    },
+    "ac_volvo": {
+      "label": "AC Express / Volvo",
+      "label_kn": "ಎಸಿ ವೋಲ್ವೋ",
+      "color": "#1d4ed8",
+      "fare_category": "vajra",
+      "default_tags": ["ac"]
+    },
+    "electric": {
+      "label": "Electric",
+      "label_kn": "ಎಲೆಕ್ಟ್ರಿಕ್",
+      "color": "#16a34a",
+      "fare_category": "ordinary",
+      "default_tags": ["electric"]
+    },
+    "vayu_vajra": {
+      "label": "Vayu Vajra (Airport)",
+      "label_kn": "ವಾಯು ವಜ್ರ (ವಿಮಾನ ನಿಲ್ದಾಣ)",
+      "color": "#0284c7",
+      "fare_category": "vayu_vajra",
+      "default_tags": ["ac", "airport"]
+    },
+    "vajra": {
+      "label": "Vajra (AC)",
+      "label_kn": "ವಜ್ರ (ಎಸಿ)",
+      "color": "#2563eb",
+      "fare_category": "vajra",
+      "default_tags": ["ac"]
+    },
+    "feeder": {
+      "label": "Metro Feeder",
+      "label_kn": "ಮೆಟ್ರೋ ಫೀಡರ್",
+      "color": "#7c3aed",
+      "fare_category": "ordinary",
+      "default_tags": ["feeder"]
+    },
+    "unknown": {
+      "label": "Unknown",
+      "label_kn": "ತಿಳಿದಿಲ್ಲ",
+      "color": "#64748b",
+      "fare_category": "ordinary",
+      "default_tags": []
+    }
+  },
+  "service_map": {
+    "vayu vajra (airport)": { "bus_type": "vayu_vajra", "tags": ["ac", "airport"] },
+    "vayu vajra": { "bus_type": "vayu_vajra", "tags": ["ac", "airport"] },
+    "vajra (ac)": { "bus_type": "vajra", "tags": ["ac"] },
+    "vajra": { "bus_type": "vajra", "tags": ["ac"] },
+    "vajra vistara": { "bus_type": "vajra", "tags": ["ac"] },
+    "metro feeder": { "bus_type": "feeder", "tags": ["feeder"] },
+    "feeder": { "bus_type": "feeder", "tags": ["feeder"] },
+    "express": { "bus_type": "ordinary", "tags": ["express"] },
+    "express vistara": { "bus_type": "ordinary", "tags": ["express"] },
+    "ordinary express": { "bus_type": "ordinary", "tags": ["express"] },
+    "big circle": { "bus_type": "ordinary", "tags": ["big_circle"] },
+    "chakra": { "bus_type": "ordinary", "tags": ["chakra"] },
+    "callbus / shuttle": { "bus_type": "ordinary", "tags": ["shuttle"] },
+    "depot run": { "bus_type": "ordinary", "tags": ["depot_run"] },
+    "special or contract service": { "bus_type": "ordinary", "tags": ["special"] },
+    "divya darshana": { "bus_type": "ordinary", "tags": ["special"] },
+    "v-ksrtc": { "bus_type": "ordinary", "tags": ["v_ksrtc"] },
+    "ordinary": { "bus_type": "ordinary", "tags": [] }
+  },
+  "flag_service_map": {
+    "K": { "bus_type": "vayu_vajra", "tags": ["ac", "airport"] },
+    "V": { "bus_type": "vajra", "tags": ["ac"] },
+    "F": { "bus_type": "feeder", "tags": ["feeder"] },
+    "X": { "bus_type": "ordinary", "tags": ["express"] },
+    "B": { "bus_type": "ordinary", "tags": ["big_circle"] },
+    "C": { "bus_type": "ordinary", "tags": ["chakra"] },
+    "S": { "bus_type": "ordinary", "tags": ["shuttle"] },
+    "D": { "bus_type": "ordinary", "tags": ["depot_run"] },
+    "Z": { "bus_type": "ordinary", "tags": ["special"] },
+    "R": { "bus_type": "ordinary", "tags": ["v_ksrtc"] }
+  },
+  "flag_tag_map": {
+    "a": "ac",
+    "e": "electric",
+    "l": "low_floor"
+  },
+  "known_status_flags": ["u", "n", "p", "o", "g", "h", "b"],
+  "out_of_service_flags": ["n", "p", "D"],
+  "out_of_service_statuses": ["in_depot", "no_trip"]
+}

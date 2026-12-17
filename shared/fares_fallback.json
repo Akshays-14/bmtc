@@ -1,0 +1,75 @@
+{
+  "note": "Distance-based fallback fare slabs used ONLY when GTFS fare_rules has no exact route+stop pair (e.g., BMTC-API:* routes). Marked approximate in UI.",
+  "road_distance_multiplier": 1.28,
+  "shakti_note": "Eligible women & transgender Karnataka residents travel free (Rs 0) on Ordinary/Express services under the Shakti scheme.",
+  "night_surcharge": false,
+  "fare_chart": {
+    "source": "docs/sources.md (2025/2026 BMTC fare revision & GTFS fare_rules validation)",
+    "retrieved_date": "2026-12-14",
+    "categories": [
+      {
+        "id": "ordinary",
+        "name_en": "Ordinary / Express / Feeder (Non-AC)",
+        "name_kn": "ಸಾಮಾನ್ಯ / ಎಕ್ಸ್‌ಪ್ರೆಸ್ / ಫೀಡರ್ (ನಾನ್-ಎಸಿ)",
+        "min_inr": 10,
+        "max_inr": 45,
+        "notes_en": "Stage-based (min ₹10 up to ~2 km, max ₹45 citywide). Shakti scheme ₹0 for eligible women & transgender Karnataka residents.",
+        "notes_kn": "ಹಂತ-ಆಧಾರಿತ ದರ (ಕನಿಷ್ಠ ₹10, ಗರಿಷ್ಠ ₹45). ಶಕ್ತಿ ಯೋಜನೆ ಅಡಿಯಲ್ಲಿ ಅರ್ಹ ಮಹಿಳೆಯರಿಗೆ ₹0."
+      },
+      {
+        "id": "vajra",
+        "name_en": "Vajra / AC Volvo",
+        "name_kn": "ವಜ್ರ / ಎಸಿ ವೋಲ್ವೋ",
+        "min_inr": 20,
+        "max_inr": 90,
+        "notes_en": "Stage-based AC city services (min ₹20, max ₹90).",
+        "notes_kn": "ಹಂತ-ಆಧಾರಿತ ಎಸಿ ನಗರ ಸೇವೆಗಳು (ಕನಿಷ್ಠ ₹20, ಗರಿಷ್ಠ ₹90)."
+      },
+      {
+        "id": "vayu_vajra",
+        "name_en": "Vayu Vajra (KIA Airport AC)",
+        "name_kn": "ವಾಯು ವಜ್ರ (ವಿಮಾನ ನಿಲ್ದಾಣ ಎಸಿ)",
+        "min_inr": 150,
+        "max_inr": 425,
+        "notes_en": "Airport corridor slabs ₹150–₹425 reported (short city hops ₹20–₹35; GTFS fare_rules lists up to ₹460 on KIA-8C).",
+        "notes_kn": "ವಿಮಾನ ನಿಲ್ದಾಣ ಮಾರ್ಗ ದರ ₹150–₹425 (GTFS ನಲ್ಲಿ KIA-8C ಗರಿಷ್ಠ ₹460 ತೋರಿಸಿದೆ)."
+      }
+    ],
+    "rules_en": [
+      "Night surcharge abolished: standard daytime fares apply 24/7.",
+      "Exact stage-by-km boundary table is not published as open CSV; routes missing from GTFS fare_rules show Approximate distance estimates."
+    ],
+    "rules_kn": [
+      "ರಾತ್ರಿ ಹೆಚ್ಚುವರಿ ದರ ರದ್ದುಗೊಳಿಸಲಾಗಿದೆ: ದಿನದ 24 ಗಂಟೆಯೂ ಸಾಮಾನ್ಯ ದರ ಅನ್ವಯವಾಗುತ್ತದೆ.",
+      "ನಿಖರ ಹಂತದ ಕಿ.ಮೀ ಪಟ್ಟಿ ಲಭ್ಯವಿಲ್ಲದ ಮಾರ್ಗಗಳಿಗೆ ದೂರ-ಆಧಾರಿತ ಅಂದಾಜು ದರ ತೋರಿಸಲಾಗುತ್ತದೆ."
+    ]
+  },
+  "slabs": {
+    "ordinary": [
+      { "max_km": 2.0, "fare": 10 },
+      { "max_km": 4.0, "fare": 15 },
+      { "max_km": 6.0, "fare": 20 },
+      { "max_km": 10.0, "fare": 25 },
+      { "max_km": 14.0, "fare": 30 },
+      { "max_km": 20.0, "fare": 35 },
+      { "max_km": 28.0, "fare": 40 },
+      { "max_km": 999.0, "fare": 45 }
+    ],
+    "vajra": [
+      { "max_km": 2.0, "fare": 20 },
+      { "max_km": 5.0, "fare": 30 },
+      { "max_km": 10.0, "fare": 45 },
+      { "max_km": 16.0, "fare": 60 },
+      { "max_km": 24.0, "fare": 75 },
+      { "max_km": 999.0, "fare": 90 }
+    ],
+    "vayu_vajra": [
+      { "max_km": 5.0, "fare": 50 },
+      { "max_km": 12.0, "fare": 120 },
+      { "max_km": 20.0, "fare": 200 },
+      { "max_km": 30.0, "fare": 280 },
+      { "max_km": 40.0, "fare": 350 },
+      { "max_km": 999.0, "fare": 425 }
+    ]
+  }
+}

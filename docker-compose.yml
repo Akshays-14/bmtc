@@ -1,0 +1,28 @@
+services:
+  bmtc-live:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "8000:8000"
+    environment:
+      BMTC_ENV: production
+      BMTC_ENABLE_DEBUG_ENDPOINTS: "false"
+      BMTC_CORS_ORIGINS: http://localhost:8000,http://127.0.0.1:8000
+      BMTC_DB_PATH: /data/bmtc.db
+      BMTC_SNAPSHOT_PATH: /data/live_snapshot.json
+      BMTC_ETA_LOG_PATH: /data/eta_log.db
+      BMTC_HISTORY_DB_PATH: /data/history.db
+      BMTC_HISTORY_RETENTION_DAYS: "14"
+      BMTC_HISTORY_MAX_MB: "250"
+      BMTC_LOG_DIR: /app/logs
+    volumes:
+      - ./data:/data
+      - ./logs:/app/logs
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=4)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s

@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+    />
+    <meta name="theme-color" content="#0f172a" />
+    <meta
+      name="description"
+      content="Live BMTC bus map for Bengaluru — live buses, stops, routes, timetables, journey planner, and informational fares."
+    />
+    <title>BMTC Live — Bengaluru Bus Map</title>
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="icon" type="image/svg+xml" href="/icon-192.svg" />
+    <link rel="apple-touch-icon" href="/icon-192.svg" />
+  </head>
+  <body>
+    <div id="app">
+      <div id="map" aria-label="Bengaluru BMTC bus map"></div>
+
+      <header class="top-bar">
+        <div class="search-wrap" id="search-wrap">
+          <div class="search-input-row">
+            <span class="search-icon" aria-hidden="true">&#128269;</span>
+            <input
+              id="search-input"
+              type="search"
+              inputmode="search"
+              autocomplete="off"
+              autocapitalize="off"
+              spellcheck="false"
+              placeholder="Where to? Search stop, route or bus no."
+              aria-label="Search stops, routes, or bus number"
+            />
+            <button
+              id="lang-pill-btn"
+              class="lang-pill-btn"
+              type="button"
+              aria-label="Toggle language English / Kannada"
+            >
+              ಕನ್ನಡ
+            </button>
+            <button
+              id="search-clear"
+              class="icon-btn hidden"
+              type="button"
+              aria-label="Clear search"
+            >
+              &#10005;
+            </button>
+          </div>
+          <div id="search-results" class="search-results hidden" role="listbox"></div>
+        </div>
+
+        <div id="fav-chips-bar" class="fav-chips-bar hidden"></div>
+        <div id="map-filters-bar" class="map-filters-bar"></div>
+
+        <div id="active-route-pill" class="active-route-pill hidden">
+          <button id="active-route-open" class="pill-label-btn" type="button">
+            <span id="active-route-label"></span>
+          </button>
+          <button
+            id="clear-route-btn"
+            class="pill-close-btn"
+            type="button"
+            aria-label="Clear selected route"
+          >
+            &#10005;
+          </button>
+        </div>
+
+        <div id="status-banners" class="status-banners" aria-live="polite">
+          <div id="private-model-badge" class="banner banner-warn hidden"></div>
+          <div id="offline-badge" class="banner banner-warn hidden" role="status"></div>
+          <div id="sw-update-bar" class="banner banner-update hidden"></div>
+          <div id="stale-banner" class="banner banner-warn hidden"></div>
+          <div id="watch-alert-banner" class="banner banner-info hidden"></div>
+          <div id="pick-banner" class="banner banner-info hidden"></div>
+          <div id="filter-empty-card" class="banner banner-info hidden"></div>
+          <div id="error-banner" class="banner banner-err hidden"></div>
+          <div id="onboarding-card" class="banner onboarding-card hidden"></div>
+        </div>
+      </header>
+
+      <div class="map-controls">
+        <button
+          id="locate-btn"
+          class="fab-btn"
+          type="button"
+          title="Locate me"
+          aria-label="Center map on my location"
+        >
+          <svg class="c-icon" width="22" height="22" aria-hidden="true"><use href="/assets/icons/cartoon-sprite.svg#ic-locate"/></svg>
+        </button>
+        <button
+          id="legend-btn"
+          class="fab-btn fab-text-btn"
+          type="button"
+          title="Bus types legend"
+          aria-label="Toggle bus types legend"
+          aria-expanded="false"
+        >
+          Types
+        </button>
+      </div>
+
+      <aside id="legend-panel" class="legend-panel hidden" aria-label="Bus types"></aside>
+
+      <!-- Detail Bottom Sheets (Map overlays) -->
+      <section id="stop-card" class="sheet-card hidden" aria-live="polite"></section>
+      <section id="bus-sheet" class="sheet-card hidden" aria-live="polite"></section>
+      <section id="route-sheet" class="sheet-card sheet-tall hidden" aria-live="polite"></section>
+
+      <!-- Tab Panels (Nearby, Plan, Fare, More) -->
+      <section id="nearby-sheet" class="sheet-card sheet-tall hidden" aria-live="polite"></section>
+      <section id="plan-sheet" class="sheet-card sheet-tall hidden" aria-live="polite"></section>
+      <section id="fare-sheet" class="sheet-card sheet-tall hidden" aria-live="polite"></section>
+      <section id="more-sheet" class="sheet-card sheet-tall hidden" aria-live="polite"></section>
+
+      <div class="attribution-bar">
+        <span id="live-count-badge">0 buses</span>
+        <span>&middot;</span>
+        <span
+          ><span id="credit-prefix">Live data:</span>
+          <a href="https://maps.reclaim.city/bmtc/" target="_blank" rel="noopener noreferrer"
+            >reclaim.city</a
+          ></span
+        >
+      </div>
+
+      <nav class="bottom-nav" aria-label="Primary navigation">
+        <button class="nav-tab is-active" data-tab="map" type="button">
+          <span class="nav-ico" aria-hidden="true"><svg class="c-icon" width="20" height="20"><use href="/assets/icons/cartoon-sprite.svg#ic-map"/></svg></span>
+          <span class="nav-lbl" data-i18n="nav_map">Map</span>
+        </button>
+        <button class="nav-tab" data-tab="nearby" type="button">
+          <span class="nav-ico" aria-hidden="true"><svg class="c-icon" width="20" height="20"><use href="/assets/icons/cartoon-sprite.svg#ic-nearby"/></svg></span>
+          <span class="nav-lbl" data-i18n="nav_nearby">Nearby</span>
+        </button>
+        <button class="nav-tab" data-tab="plan" type="button">
+          <span class="nav-ico" aria-hidden="true"><svg class="c-icon" width="20" height="20"><use href="/assets/icons/cartoon-sprite.svg#ic-bus-side"/></svg></span>
+          <span class="nav-lbl" data-i18n="nav_plan">Plan</span>
+        </button>
+        <button class="nav-tab" data-tab="fare" type="button">
+          <span class="nav-ico" aria-hidden="true"><svg class="c-icon" width="20" height="20"><use href="/assets/icons/cartoon-sprite.svg#ic-fare-coin"/></svg></span>
+          <span class="nav-lbl" data-i18n="nav_fare">Fare</span>
+        </button>
+        <button class="nav-tab" data-tab="more" type="button">
+          <span class="nav-ico" aria-hidden="true"><svg class="c-icon" width="20" height="20"><use href="/assets/icons/cartoon-sprite.svg#ic-menu"/></svg></span>
+          <span class="nav-lbl" data-i18n="nav_more">More</span>
+        </button>
+      </nav>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

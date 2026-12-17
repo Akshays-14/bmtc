@@ -1,0 +1,24 @@
+name: Weekly GTFS Refresh Verification
+
+on:
+  schedule:
+    - cron: "0 22 * * 0" # Sundays 03:30 IST
+  workflow_dispatch:
+
+jobs:
+  verify-gtfs-refresh:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install backend dependencies
+        run: pip install -r backend/requirements.txt
+      - name: Download, build, and verify BMTC SQLite DB
+        run: |
+          python -m backend.refresh_gtfs \
+            --zip-url https://maps.reclaim.city/gtfs/bengaluru.zip \
+            --db-path data/bmtc.db
+      - name: Run test suite
+        run: pytest -q backend/tests
