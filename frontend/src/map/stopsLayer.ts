@@ -7,8 +7,16 @@ const CLUSTER_LAYER_ID = "stops-clusters";
 const CLUSTER_COUNT_LAYER_ID = "stops-cluster-count";
 const POINT_LAYER_ID = "stops-unclustered";
 const CARTOON_POINT_LAYER_ID = "stops-cartoon-pins";
+const LABEL_LAYER_ID = "stops-labels";
 
 let _stopsClassicMode = false;
+let _stopsLang: "en" | "kn" = "en";
+
+function buildStopLabelExpr(lang: "en" | "kn"): unknown[] {
+  return lang === "kn"
+    ? ["coalesce", ["get", "name_kn"], ["get", "name"]]
+    : ["coalesce", ["get", "name"], ""];
+}
 
 function registerCartoonStopSprite(map: MapLibreMap): void {
   if (typeof document === "undefined" || map.hasImage("stop-cartoon-pin")) return;
@@ -143,6 +151,28 @@ export function initStopsLayer(
     },
   });
 
+  map.addLayer({
+    id: LABEL_LAYER_ID,
+    type: "symbol",
+    source: SOURCE_ID,
+    minzoom: 15,
+    filter: ["!", ["has", "point_count"]],
+    layout: {
+      "text-field": buildStopLabelExpr(_stopsLang) as unknown as maplibregl.ExpressionSpecification,
+      "text-font": ["Noto Sans Regular"],
+      "text-size": ["interpolate", ["linear"], ["zoom"], 15, 10.5, 17, 12.5],
+      "text-offset": [0, 0.45],
+      "text-anchor": "top",
+      "text-optional": true,
+      "text-max-width": 9,
+    },
+    paint: {
+      "text-color": "#0f172a",
+      "text-halo-color": "#ffffff",
+      "text-halo-width": 1.6,
+    },
+  });
+
   map.on("click", CLUSTER_LAYER_ID, async (e) => {
     const features = map.queryRenderedFeatures(e.point, {
       layers: [CLUSTER_LAYER_ID],
@@ -191,6 +221,13 @@ export function initStopsLayer(
     map.on("mouseleave", layerId, () => {
       map.getCanvas().style.cursor = "";
     });
+  }
+}
+
+export function setStopsLanguage(map: MapLibreMap, lang: "en" | "kn"): void {
+  _stopsLang = lang;
+  if (map.getLayer(LABEL_LAYER_ID)) {
+    map.setLayoutProperty(LABEL_LAYER_ID, "text-field", buildStopLabelExpr(lang));
   }
 }
 

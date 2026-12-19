@@ -72,7 +72,119 @@ class JourneyPlanner:
         self._stop_patterns: list[list[tuple[int, int]]] = []
         self._xfer_neighbors: list[list[tuple[int, float]] | None] = []
 
+    def _load_from_binary(self, bin_path: Path) -> None:
+        import struct
+        import zlib
+
+        t0 = time.perf_counter()
+        self.db_store._ensure_caches()
+        mtime = bin_path.stat().st_mtime
+        raw = zlib.decompress(bin_path.read_bytes())
+        off = 8  # "BMTCPLAN"
+        n_stops = struct.unpack_from("<I", raw, off)[0]
+        off += 4
+        stop_lats = [0.0] * n_stops
+        stop_lons = [0.0] * n_stops
+        grid: dict[tuple[int, int], list[int]] = {}
+        for idx in range(n_stops):
+            lat, lon = struct.unpack_from("<ff", raw, off)
+            off += 8
+            stop_lats[idx] = float(lat)
+            stop_lons[idx] = float(lon)
+            cell = (int(math.floor(lat / _CELL_DEG)), int(math.floor(lon / _CELL_DEG)))
+            grid.setdefault(cell, []).append(idx)
+
+        xfer_neighbors: list[list[tuple[int, float]] | None] = [[] for _ in range(n_stops)]
+        for idx in range(n_stops):
+            cnt = raw[off]
+            off += 1
+            lst: list[tuple[int, float]] = []
+            for _ in range(cnt):
+                j, dm = struct.unpack_from("<HH", raw, off)
+                off += 4
+                if float(dm) <= self.max_walk_m:
+                    lst.append((j, float(dm)))
+            xfer_neighbors[idx] = lst
+
+        stop_patterns: list[list[tuple[int, int]]] = [[] for _ in range(n_stops)]
+        n_pats = struct.unpack_from("<I", raw, off)[0]
+        off += 4
+        patterns: list[_PatternRec] = []
+        cal_list = getattr(self.db_store, "_calendar", [])
+        routes_list = getattr(self.db_store, "_routes", [])
+        for pidx in range(n_pats):
+            ridx, n_s, did, is_ac = struct.unpack_from("<IHBB", raw, off)
+            off += 8
+            s_tup = struct.unpack_from(f"<{n_s}H", raw, off)
+            off += 2 * n_s
+            s_arr = array("i", s_tup)
+            rmeta = routes_list[ridx] if 0 <= ridx < len(routes_list) else {}
+            patterns.append(
+                _PatternRec(
+                    pattern_id=pidx + 1,
+                    route_id=rmeta.get("route_id", str(ridx)),
+                    route_short_name=rmeta.get("route_short_name", str(ridx)),
+                    direction_id=did,
+                    stop_idxs=s_arr,
+                    trips=[],
+                    bus_type=rmeta.get("bus_type", "ordinary"),
+                    is_ac=bool(is_ac),
+                )
+            )
+            for pos, sidx in enumerate(s_tup):
+                if 0 <= sidx < n_stops:
+                    stop_patterns[sidx].append((pidx, pos))
+
+        n_trips = struct.unpack_from("<I", raw, off)[0]
+        off += 4
+        for tidx in range(n_trips):
+            pidx, cidx, start_sec, n_d = struct.unpack_from("<HBiH", raw, off)
+            off += 9
+            deltas = struct.unpack_from(f"<{n_d}H", raw, off)
+            off += 2 * n_d
+            if pidx >= len(patterns):
+                continue
+            cur = start_sec
+            cum = array("i")
+            for d in deltas:
+                cur += d
+                cum.append(cur)
+            svc_id = cal_list[cidx]["service_id"] if 0 <= cidx < len(cal_list) else "days:1111111"
+            patterns[pidx].trips.append(
+                _TripRec(
+                    trip_id=f"p{pidx}_{tidx}",
+                    service_id=svc_id,
+                    start_sec=start_sec,
+                    arr_secs=cum,
+                    dep_secs=cum,
+                )
+            )
+
+        self._stop_lats = stop_lats
+        self._stop_lons = stop_lons
+        self._grid = grid
+        self._patterns = patterns
+        self._stop_patterns = stop_patterns
+        self._xfer_neighbors = xfer_neighbors
+        self._loaded_mtime = mtime
+        logger.info(
+            "planner_loaded_binary stops=%d patterns=%d trips=%d elapsed_ms=%.1f",
+            n_stops,
+            len(patterns),
+            n_trips,
+            (time.perf_counter() - t0) * 1000.0,
+        )
+
     def ensure_loaded(self) -> None:
+        bin_getter = getattr(self.db_store, "get_planner_binary_path", None)
+        if callable(bin_getter):
+            bin_path = bin_getter()
+            if bin_path.exists():
+                mtime = bin_path.stat().st_mtime
+                if self._loaded_mtime == mtime and self._patterns:
+                    return
+                self._load_from_binary(bin_path)
+                return
         if not self.db_store.db_path.exists():
             return
         mtime = self.db_store.db_path.stat().st_mtime

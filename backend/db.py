@@ -13,7 +13,25 @@ from pathlib import Path
 from typing import Any
 
 from backend.models import looks_like_raw_id, sanitize_route_desc, sanitize_stop_name
-from backend.prep import parse_gtfs_time_sec
+
+
+def parse_gtfs_time_sec(raw: str | None) -> int | None:
+    """Parse GTFS HH:MM:SS (including >= 24:00:00) into seconds since service-day start."""
+    if not raw:
+        return None
+    val = raw.strip()
+    if not val:
+        return None
+    parts = val.split(":")
+    if len(parts) != 3:
+        return None
+    try:
+        h, m, s = int(parts[0]), int(parts[1]), int(parts[2])
+    except ValueError:
+        return None
+    if h < 0 or m < 0 or m >= 60 or s < 0 or s >= 60:
+        return None
+    return h * 3600 + m * 60 + s
 
 _NON_ALNUM_RE = re.compile(r"[^a-z0-9]")
 _TOKEN_RE = re.compile(r"[a-zA-Z0-9\u0C80-\u0CFF]+")

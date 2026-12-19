@@ -39,8 +39,11 @@ self.addEventListener("activate", (event) => {
 });
 
 self.addEventListener("message", (event) => {
-  if (event.data && event.data.type === "SKIP_WAITING") {
+  if (!event.data) return;
+  if (event.data.type === "SKIP_WAITING") {
     self.skipWaiting();
+  } else if (event.data.type === "GET_VERSION" && event.ports && event.ports[0]) {
+    event.ports[0].postMessage({ version: SW_VERSION });
   }
 });
 
@@ -120,20 +123,19 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
 
-  // Never intercept Vite dev assets or Server-Sent Events streams
+  // Never intercept Vite dev assets
   if (
     url.pathname.startsWith("/src/") ||
     url.pathname.startsWith("/@") ||
     url.pathname.startsWith("/node_modules/") ||
-    url.pathname.includes("?t=") ||
-    url.pathname === "/api/live/stream"
+    url.pathname.includes("?t=")
   ) {
     return;
   }
 
-  // Dynamic / live endpoints: strictly network-first with 3s timeout & fallback
+  // Dynamic / live endpoints: network-first with 10s timeout (accommodates serverless cold polls) & cache fallback
   if (isNetworkFirstApi(url.pathname)) {
-    event.respondWith(networkFirstWithTimeout(request, LIVE_API_CACHE, 3000));
+    event.respondWith(networkFirstWithTimeout(request, LIVE_API_CACHE, 10000));
     return;
   }
 
@@ -171,15 +173,19 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Lazy-loaded 3D GLB original models, manifest, and self-hosted Draco WASM decoders
+  // Lazy-loaded 3D GLB models, self-hosted Draco decoders, and prebuilt /data artifacts
   if (
-    url.pathname.startsWith("/assets/models-original/") ||
+    url.pathname.startsWith("/assets/models/") ||
     url.pathname.startsWith("/assets/draco/") ||
     url.pathname.startsWith("/assets/fonts/") ||
-    url.pathname.startsWith("/assets/icons/") ||
-    url.pathname === "/assets/routes-lookup.json"
+    url.pathname.startsWith("/assets/icons/")
   ) {
     event.respondWith(staleWhileRevalidate(request, MODELS_CACHE));
+    return;
+  }
+
+  if (url.pathname.startsWith("/data/")) {
+    event.respondWith(staleWhileRevalidate(request, STATIC_API_CACHE));
     return;
   }
 

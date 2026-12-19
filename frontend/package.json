@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "node ../scripts/check_no_private_assets.mjs --prebuild && tsc --noEmit && vite build && node ../scripts/check_no_private_assets.mjs dist",
+    "build": "tsc --noEmit && vite build",
     "preview": "vite preview"
   },
   "dependencies": {

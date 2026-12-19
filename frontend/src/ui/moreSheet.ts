@@ -1,9 +1,12 @@
 import {
+  fetchHealthStatus,
   fetchHelplines,
   fetchRouteDetail,
   fetchRoutesList,
   fetchStats,
   fetchTimetable,
+  fetchVersionInfo,
+  getLiveChainTier,
   searchStopsAndRoutes,
 } from "../api/client";
 import { getLang, localizedStopName, setLang, t } from "../i18n";
@@ -43,7 +46,6 @@ export interface MoreSheetCallbacks {
   onDarkWeightChanged?: (weight: "light" | "regular") => void;
   onClassicModeChanged?: (classic: boolean) => void;
   is3dFeatureEnabled?: () => boolean;
-  getModelSet?: () => "original" | "private";
 }
 
 export class MoreSheetController {
@@ -615,18 +617,20 @@ export class MoreSheetController {
     const darkWeight = getDarkTextWeight();
     const classic = getClassicMode();
     const feature3d = this.callbacks.is3dFeatureEnabled?.() ?? true;
-    const modelSet = this.callbacks.getModelSet?.() ?? "original";
-    const modelSetLabel =
-      modelSet === "private"
-        ? "private (local only — not for public deploy)"
-        : "original";
     container.innerHTML = `
       <div class="tool-card">
         <h3>${escapeHtml(t("about_title"))}</h3>
         <div class="banner banner-warn">${escapeHtml(t("about_not_affiliated"))}</div>
-        <div class="placeholder-box">3D model set: <strong>${escapeHtml(modelSetLabel)}</strong></div>
         <div class="placeholder-box">${escapeHtml(t("about_privacy"))}</div>
-        <div class="placeholder-box">${escapeHtml(t("about_sources"))}</div>
+        <div class="sub-section-title">Credits</div>
+        <ul class="mini-ul">
+          <li><strong>Live bus data and bus-route data:</strong> <a href="https://maps.reclaim.city/bmtc" target="_blank" rel="noopener noreferrer">Re:Claim (maps.reclaim.city/bmtc)</a></li>
+          <li><strong>3D bus models:</strong> <a href="https://maps.reclaim.city/bmtc" target="_blank" rel="noopener noreferrer">Re:Claim (maps.reclaim.city/bmtc)</a></li>
+          <li><strong>Design inspiration:</strong> Ideas and live-data processing from Re:Claim's BMTC map</li>
+          <li><strong>GTFS source:</strong> BMTC static GTFS schedule data</li>
+          <li><strong>Map data &amp; tiles:</strong> OpenStreetMap contributors (ODbL) · OpenFreeMap / OpenMapTiles</li>
+          <li><strong>Libraries &amp; fonts:</strong> MapLibre GL JS (BSD-3-Clause), Three.js (MIT), Draco (Apache-2.0), FastAPI (MIT), Fredoka (SIL OFL 1.1), Noto Sans Kannada (SIL OFL 1.1)</li>
+        </ul>
         <div class="seg-row seg-wrap">
           <button type="button" class="seg-btn ${theme === "dark" ? "is-active" : ""}" id="about-theme-btn" aria-pressed="${theme === "dark"}">
             ${escapeHtml(t("theme_label"))}: <strong>${escapeHtml(theme === "dark" ? t("theme_dark") : t("theme_light"))}</strong>
@@ -648,6 +652,8 @@ export class MoreSheetController {
             ${escapeHtml(t("reduce_motion"))}: <strong>${rm ? "ON" : "OFF"}</strong>
           </button>
         </div>
+        <div class="sub-section-title">Status</div>
+        <div id="about-status-box" class="placeholder-box">${escapeHtml(t("loading"))}</div>
         <div class="sub-section-title">${escapeHtml(t("feedback_title"))}</div>
         <div class="links-stack">
           <a class="chip-btn link-btn" href="https://maps.reclaim.city/bmtc/" target="_blank" rel="noopener noreferrer">reclaim.city BMTC Feed &amp; Map</a>
@@ -686,5 +692,22 @@ export class MoreSheetController {
       this.callbacks.onReduceMotionChanged?.(next);
       this.renderAbout(container);
     });
+    const statusBox = container.querySelector("#about-status-box") as HTMLElement | null;
+    if (statusBox) {
+      void Promise.all([
+        fetchVersionInfo().catch(() => null),
+        fetchHealthStatus().catch(() => null),
+      ]).then(([ver, health]) => {
+        const tier = getLiveChainTier();
+        const liveSrc = health?.live_source || tier;
+        const scheduleStatus = ver?.db_available ? "Ready (static schedule bundle)" : "Temporarily unavailable";
+        const healthTxt = health ? `OK (${health.live_count ?? 0} buses, age ${health.live_age_seconds ?? "—"}s)` : (navigator.onLine ? "Fallback / Degraded" : "Offline");
+        statusBox.innerHTML = `
+          <div>Active live source: <strong>${escapeHtml(String(liveSrc))}</strong> (client tier: ${escapeHtml(tier)})</div>
+          <div>Schedule data: <strong>${escapeHtml(scheduleStatus)}</strong> · GTFS: <strong>${escapeHtml(ver?.gtfs_date || "—")}</strong></div>
+          <div>Build hash: <strong>${escapeHtml(ver?.db_build_hash || ver?.build_hash || "—")}</strong> · API health: <strong>${escapeHtml(healthTxt)}</strong></div>
+        `;
+      });
+    }
   }
 }

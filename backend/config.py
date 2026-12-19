@@ -57,17 +57,30 @@ class Settings:
     rate_limit_plan_rpm: int = 30
     bus_models_path: Path = ROOT_DIR / "shared" / "bus_models.json"
     aliases_path: Path = ROOT_DIR / "docs" / "aliases.json"
-    model_set: str = "original"
     enable_3d_buses: bool = True
     live_3d_max_buses: int = 400
     serverless: bool = False
     routes_lookup_path: Path = ROOT_DIR / "shared" / "routes_lookup.json.gz"
+    api_data_dir: Path = ROOT_DIR / "api" / "_data"
+    disable_reclaim_upstream: bool = False
 
 
-def _detect_build_hash(frontend_dist_dir: Path) -> str:
+def _detect_build_hash(frontend_dist_dir: Path, api_data_dir: Path | None = None) -> str:
     env_hash = os.getenv("BMTC_BUILD_HASH", "").strip()
     if env_hash:
         return env_hash
+    if api_data_dir is not None:
+        meta_file = api_data_dir / "meta.json"
+        if meta_file.exists():
+            try:
+                import json
+
+                meta = json.loads(meta_file.read_text(encoding="utf-8"))
+                bh = str(meta.get("build_hash") or "").strip()
+                if bh:
+                    return bh
+            except Exception:
+                pass
     sw_file = frontend_dist_dir / "sw.js"
     if sw_file.exists():
         try:
@@ -102,7 +115,8 @@ def load_settings() -> Settings:
         os.getenv("BMTC_FRONTEND_DIST", ""), "frontend/dist"
     )
     default_debug = "false" if env_mode == "production" else "true"
-    default_poller = "false" if is_serverless else "true"
+    default_poller = "false"
+    api_data_dir = _resolve_path(os.getenv("BMTC_API_DATA_DIR", ""), "api/_data")
     default_snapshot = str(tmp_data_dir / "live_snapshot.json") if is_serverless else "data/live_snapshot.json"
     default_eta_log = str(tmp_data_dir / "eta_log.db") if is_serverless else "data/eta_log.db"
     default_history_db = str(tmp_data_dir / "history.db") if is_serverless else "data/history.db"
@@ -163,7 +177,7 @@ def load_settings() -> Settings:
         planner_timeout_s=float(os.getenv("BMTC_PLANNER_TIMEOUT_S", "1.2")),
         holidays=holidays,
         env_mode=env_mode,
-        build_hash=_detect_build_hash(frontend_dist_dir),
+        build_hash=_detect_build_hash(frontend_dist_dir, api_data_dir),
         live_vehicle_positions_url=os.getenv(
             "BMTC_LIVE_VEHICLE_POSITIONS_URL",
             "https://maps.reclaim.city/bengaluru/rt/vehicle_positions.json",
@@ -193,30 +207,18 @@ def load_settings() -> Settings:
         aliases_path=_resolve_path(
             os.getenv("BMTC_ALIASES_PATH", ""), "docs/aliases.json"
         ),
-        model_set=(
-            os.getenv(
-                "BMTC_MODEL_SET",
-                os.getenv(
-                    "VITE_MODEL_SET",
-                    "private"
-                    if (
-                        env_mode != "production"
-                        and (ROOT_DIR / "frontend" / "public" / "assets" / "models-private" / "models.json").exists()
-                    )
-                    else "original",
-                ),
-            )
-            .strip()
-            .lower()
-            or "original"
+        enable_3d_buses=(
+            os.getenv("ENABLE_3D_BUSES", os.getenv("BMTC_ENABLE_3D_BUSES", "true")).lower()
+            not in ("0", "false", "no")
+            and os.getenv("VITE_ENABLE_RECLAIM_MODELS", "true").lower()
+            not in ("0", "false", "no")
         ),
-        enable_3d_buses=os.getenv(
-            "ENABLE_3D_BUSES", os.getenv("BMTC_ENABLE_3D_BUSES", "true")
-        ).lower()
-        not in ("0", "false", "no"),
         live_3d_max_buses=int(os.getenv("BMTC_3D_MAX_BUSES", "400")),
         serverless=is_serverless,
         routes_lookup_path=_resolve_path(
             os.getenv("BMTC_ROUTES_LOOKUP_PATH", ""), "shared/routes_lookup.json.gz"
         ),
+        api_data_dir=api_data_dir,
+        disable_reclaim_upstream=os.getenv("DISABLE_RECLAIM_UPSTREAM", "0").strip().lower()
+        in ("1", "true", "yes"),
     )

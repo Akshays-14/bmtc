@@ -7,18 +7,15 @@ export type LodLevel = "dots" | "low" | "boards" | "plates";
 export interface ModelManifestEntry {
   id: string;
   file: string;
+  lod1File?: string;
+  lod1Triangles?: number;
+  lod2File?: string;
+  lod2Triangles?: number;
   label?: string;
   license?: string;
   busTypes?: string[];
-  boardMeshes?: {
-    front?: string;
-    rear?: string;
-    side?: string;
-  };
-  plateMesh?: string;
-  bodyMesh?: string;
-  glassMesh?: string;
-  wheelsMesh?: string;
+  boardMaterials?: string[];
+  plateMaterial?: string;
   lengthMeters?: number;
   forwardAxis?: string;
 }
@@ -109,15 +106,14 @@ export function getLodLevel(zoom: number): LodLevel {
   return "plates";
 }
 
-export type ModelSetKind = "original" | "private";
+export const ELECTRIC_MODEL_IDS = new Set<string>([
+  "tata-ev",
+  "astra-switch",
+  "vayuvajra-ev",
+]);
 
-export function stableHashU32(text: string): number {
-  let h = 0x811c9dc5;
-  for (let i = 0; i < text.length; i++) {
-    h ^= text.charCodeAt(i);
-    h = Math.imul(h, 0x01000193) >>> 0;
-  }
-  return h;
+export function isElectricModelSeries(modelId: string | null | undefined): boolean {
+  return Boolean(modelId && ELECTRIC_MODEL_IDS.has(modelId.trim()));
 }
 
 export interface RawSurfaceBuffers {
@@ -238,7 +234,6 @@ interface FleetSeriesRule {
   max_number?: number;
   ac?: boolean | null;
   model: string;
-  model_original?: string;
   confidence: number;
   evidence: string;
 }
@@ -251,24 +246,9 @@ function extractKaNumber(reg: string): number | null {
 export function resolveModelWithEvidence(
   bus: Pick<Bus, "bus_type" | "model_id" | "vehicle_no" | "ac" | "raw_flags">,
   availableModelIds?: ReadonlySet<string>,
-  modelSet: ModelSetKind = "original",
 ): { modelId: string; verified: boolean; evidence: string } {
-  const setsCfg = (busModelsCfg as {
-    sets?: Record<
-      string,
-      {
-        default_model?: string;
-        by_bus_type?: Record<string, string>;
-      }
-    >;
-  }).sets;
-  const activeCfg = setsCfg?.[modelSet] ?? {
-    default_model: busModelsCfg.default_model,
-    by_bus_type: busModelsCfg.by_bus_type as Record<string, string>,
-  };
-  const defaultId =
-    activeCfg.default_model ||
-    (modelSet === "private" ? "ordinary-bs4" : "city-ordinary");
+  const byType = (busModelsCfg.by_bus_type ?? {}) as Record<string, string>;
+  const defaultId = busModelsCfg.default_model || "sarige-bs6";
 
   const cleanVeh = (bus.vehicle_no || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
   const isAc = Boolean(
@@ -299,10 +279,7 @@ export function resolveModelWithEvidence(
       if (rule.max_number !== undefined && (num === null || num > rule.max_number)) {
         continue;
       }
-      candidate =
-        modelSet === "private"
-          ? rule.model
-          : rule.model_original || defaultId;
+      candidate = rule.model;
       verified = true;
       evidence = rule.evidence;
       break;
@@ -310,20 +287,17 @@ export function resolveModelWithEvidence(
   }
 
   if (!candidate) {
-    if (
-      modelSet === "original" &&
-      bus.model_id &&
-      bus.model_id.trim() &&
-      (!availableModelIds || availableModelIds.has(bus.model_id.trim()))
-    ) {
-      candidate = bus.model_id.trim();
+    if (bus.bus_type === "vayu_vajra") {
+      candidate = byType.vayu_vajra || "vayuvajra-ev";
+    } else if (isAc) {
+      candidate = byType.vajra || "vajra-volvo";
     } else {
-      candidate = activeCfg.by_bus_type?.[bus.bus_type as BusType] || defaultId;
+      candidate = byType[bus.bus_type as BusType] || defaultId;
     }
   }
 
   if (availableModelIds && !availableModelIds.has(candidate)) {
-    const typeFallback = activeCfg.by_bus_type?.[bus.bus_type as BusType] || defaultId;
+    const typeFallback = isAc ? byType.vajra || "vajra-volvo" : byType[bus.bus_type as BusType] || defaultId;
     candidate = availableModelIds.has(typeFallback)
       ? typeFallback
       : availableModelIds.has(defaultId)
@@ -337,9 +311,8 @@ export function resolveModelWithEvidence(
 export function resolveModelId(
   bus: Pick<Bus, "bus_type" | "model_id" | "vehicle_no" | "ac" | "raw_flags">,
   availableModelIds?: ReadonlySet<string>,
-  modelSet: ModelSetKind = "original",
 ): string {
-  return resolveModelWithEvidence(bus, availableModelIds, modelSet).modelId;
+  return resolveModelWithEvidence(bus, availableModelIds).modelId;
 }
 
 export function select3DBusesWithCap<T extends Pick<Bus, "vehicle_no" | "lat" | "lon">>(

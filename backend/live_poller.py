@@ -15,10 +15,7 @@ from typing import Any, Awaitable, Callable
 
 import httpx
 
-from backend.alerts import AlertManager
 from backend.db import DatabaseStore, haversine_m
-from backend.eta_tracker import EtaAccuracyLogger
-from backend.history_logger import HistoryLogger
 from backend.models import (
     Bus,
     BusModelResolver,
@@ -847,6 +844,9 @@ def _parse_normalized_rows(
             model_id, model_verified, model_evidence = active_model_resolver.resolve_with_evidence(
                 bus_type, info, flags, vehicle_no
             )
+            powertrain_val = classified["powertrain"]
+            if model_verified and model_id in BusModelResolver.ELECTRIC_MODELS and powertrain_val == "not marked":
+                powertrain_val = "electric (by registration series)"
 
             next_stop = upcoming[0] if upcoming else None
             nearest_stop = (
@@ -878,7 +878,7 @@ def _parse_normalized_rows(
                     type_key=classified["type_key"],
                     service_family=classified["service_family"],
                     ac=classified["ac"],
-                    powertrain=classified["powertrain"],
+                    powertrain=powertrain_val,
                     low_floor=classified["low_floor"],
                     raw_flags=classified["raw_flags"],
                     tags=tags,
@@ -937,9 +937,6 @@ class LiveFeedPoller:
         model_resolver: BusModelResolver | None = None,
         route_resolver: RouteKeyResolver | None = None,
         fetcher: FetchJsonFn | None = None,
-        eta_logger: EtaAccuracyLogger | None = None,
-        history_logger: HistoryLogger | None = None,
-        alert_manager: AlertManager | None = None,
         stale_fix_seconds: int = 180,
         hide_fix_seconds: int = 900,
         max_jump_mps: float = 40.0,
@@ -959,9 +956,6 @@ class LiveFeedPoller:
         self.model_resolver = model_resolver or BusModelResolver()
         self.route_resolver = route_resolver or RouteKeyResolver()
         self._custom_fetcher = fetcher
-        self._eta_logger = eta_logger
-        self._history_logger = history_logger
-        self._alert_manager = alert_manager
         self.stale_fix_seconds = stale_fix_seconds
         self.hide_fix_seconds = hide_fix_seconds
         self.max_jump_mps = max_jump_mps
@@ -1221,6 +1215,10 @@ class LiveFeedPoller:
 
     async def poll_once(self) -> bool:
         """Poll primary feed, fail over to GTFS-RT if stale/unhealthy/failing, recover when healthy."""
+        if os.getenv("DISABLE_RECLAIM_UPSTREAM", "0").strip().lower() in ("1", "true", "yes"):
+            self._last_poll_ok = False
+            self._last_error = "Live tracking paused via DISABLE_RECLAIM_UPSTREAM"
+            return False
         t0 = time.perf_counter()
         err_msg: str | None = None
         dropped = 0
@@ -1340,11 +1338,6 @@ class LiveFeedPoller:
             self._raw_distributions = meta.get("raw_distributions") or {}
             ok = True
 
-            if self._eta_logger is not None:
-                await asyncio.to_thread(
-                    self._eta_logger.record_poll, buses, self.db_store, now_epoch
-                )
-
             try:
                 await asyncio.to_thread(self._save_disk_snapshot, buses, now_epoch, meta)
             except Exception as disk_exc:
@@ -1358,32 +1351,6 @@ class LiveFeedPoller:
         self._recent_poll_ok.append(ok)
         if len(self._recent_poll_ok) > 10:
             del self._recent_poll_ok[:-10]
-
-        if self._history_logger is not None:
-            await asyncio.to_thread(
-                self._history_logger.record_poll,
-                self._buses if ok else [],
-                source=self._active_source,
-                ok=ok,
-                age_seconds=self.age_seconds(),
-                error=err_msg,
-                now_epoch=now_epoch,
-            )
-
-        if self._alert_manager is not None:
-            recent_err_rate = (
-                sum(1 for x in self._recent_poll_ok if not x) / len(self._recent_poll_ok)
-                if self._recent_poll_ok
-                else 0.0
-            )
-            await self._alert_manager.evaluate(
-                age_seconds=self.age_seconds(),
-                bus_count=max(0, len(self._buses) - self._out_of_service),
-                consecutive_failures=self._consecutive_failures,
-                recent_error_rate=recent_err_rate,
-                data_dir=self.snapshot_path.parent,
-                now_epoch=now_epoch,
-            )
 
         duration_ms = (time.perf_counter() - t0) * 1000.0
         age = self.age_seconds()
@@ -1534,19 +1501,25 @@ class LiveFeedPoller:
             }
             for b in filtered
         ]
+        paused = os.getenv("DISABLE_RECLAIM_UPSTREAM", "0").strip().lower() in ("1", "true", "yes")
         return {
-            "buses": serialized,
-            "count": len(serialized),
-            "total_count": len(self._buses),
-            "in_service_count": max(0, len(self._buses) - self._out_of_service),
-            "filter_counts": filter_counts,
-            "depots": depots,
-            "source": self._active_source,
-            "stale": self.is_stale(),
-            "age_seconds": self.age_seconds(),
-            "updated_at": _iso_utc(self._last_good_epoch)
-            if self._last_good_epoch is not None
-            else None,
+            "buses": [] if paused else serialized,
+            "count": 0 if paused else len(serialized),
+            "total_count": 0 if paused else len(self._buses),
+            "in_service_count": 0 if paused else max(0, len(self._buses) - self._out_of_service),
+            "filter_counts": {} if paused else filter_counts,
+            "depots": [] if paused else depots,
+            "source": "paused" if paused else self._active_source,
+            "paused": paused,
+            "stale": True if paused else self.is_stale(),
+            "age_seconds": None if paused else self.age_seconds(),
+            "updated_at": None
+            if paused
+            else (
+                _iso_utc(self._last_good_epoch)
+                if self._last_good_epoch is not None
+                else None
+            ),
             "credit": self._source_credit,
         }
 

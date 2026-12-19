@@ -11,19 +11,14 @@ import time
 
 from fastapi.testclient import TestClient
 
-from backend.alerts import AlertManager
 from backend.config import Settings
 from backend.db import DatabaseStore
-from backend.eta_report import compute_eta_report
-from backend.eta_tracker import EtaAccuracyLogger
-from backend.history_logger import HistoryLogger
-from backend.history_report import compute_history_report
 from backend.live_poller import LiveFeedPoller, parse_gtfs_rt_snapshot, parse_live_snapshot
 from backend.main import create_app
 from backend.models import Bus, BusModelResolver, BusType, BusTypeClassifier, EtaLabel
 from backend.planner import JourneyPlanner
-from backend.prep import build_database, parse_gtfs_time_sec
-from backend.refresh_gtfs import rollback_database, run_refresh
+from tools.prep import build_database, parse_gtfs_time_sec
+from tools.refresh_gtfs import rollback_database, run_refresh
 
 SAMPLES_DIR = Path(__file__).resolve().parents[2] / "docs" / "samples"
 SW_FILE = Path(__file__).resolve().parents[2] / "frontend" / "public" / "sw.js"
@@ -419,7 +414,7 @@ def test_from_to_search_to_plan_flow(tmp_path: Path) -> None:
 
     plan_res = client.get(
         "/api/plan",
-        params={"from": origin_id, "to": dest_id, "when": "07:55"},
+        params={"from": origin_id, "to": dest_id, "when": "2026-12-14T07:55:00+05:30"},
     )
     assert plan_res.status_code == 200
     body = plan_res.json()
@@ -664,61 +659,9 @@ def test_live_filters_jitter_jump_stops_away_and_bunching(tmp_path: Path) -> Non
     assert route_live["bus_positions"][0]["bunched"] is True
 
 
-def test_eta_accuracy_logger_derived_kannada_routes_and_sw_strategy(tmp_path: Path) -> None:
+def test_derived_kannada_routes_and_sw_strategy(tmp_path: Path) -> None:
     cfg = _make_settings(tmp_path)
     db_store = DatabaseStore(cfg.db_path, fares_fallback_path=cfg.fares_fallback_path)
-    classifier = BusTypeClassifier(cfg.bus_types_path)
-    tracker = EtaAccuracyLogger(cfg.eta_log_path)
-
-    t0 = 1790000000.0
-    buses0, _ = parse_live_snapshot(
-        {
-            "t": int(t0),
-            "fmt": 2,
-            "v": [["KA57E1", "R500", 12.9767, 77.5713, 90, int(t0), "", [1, 120]]],
-        },
-        {"v": {"KA57E1": {"service": "Ordinary"}}},
-        {
-            "entity": [
-                {
-                    "id": "tu-KA57E1",
-                    "tripUpdate": {
-                        "trip": {"tripId": "T2", "routeId": "R500"},
-                        "stopTimeUpdate": [
-                            {"stopId": "S2", "arrival": {"time": str(int(t0) + 120)}},
-                        ],
-                    },
-                }
-            ]
-        },
-        classifier,
-        db_store,
-        now_epoch=t0,
-    )
-    tracker.record_poll(buses0, db_store, t0)
-
-    # Simulate bus arriving near S2 (12.9756, 77.5721) 15s later than predicted (+135s)
-    t1 = t0 + 135.0
-    buses1, _ = parse_live_snapshot(
-        {
-            "t": int(t1),
-            "fmt": 2,
-            "v": [["KA57E1", "R500", 12.9756, 77.5721, 90, int(t1), "", []]],
-        },
-        {"v": {"KA57E1": {"service": "Ordinary"}}},
-        {"entity": []},
-        classifier,
-        db_store,
-        now_epoch=t1,
-    )
-    inserted = tracker.record_poll(buses1, db_store, t1)
-    assert inserted == 1
-
-    rep = compute_eta_report(cfg.eta_log_path)
-    assert rep["total_observations"] == 1
-    assert rep["by_label"]["LIVE"]["count"] == 1
-    assert rep["by_label"]["LIVE"]["avg_abs_error_s"] == 15.0
-    assert rep["by_label"]["LIVE"]["median_abs_error_s"] == 15.0
 
     # Verify derived Kannada route display name + /api/routes filters
     stats = db_store.get_database_stats()
@@ -837,38 +780,7 @@ def test_source_failover_recovery_and_both_fail(tmp_path: Path) -> None:
     assert poller.health_info(poller_enabled=False)["source_switches"] == 2
 
 
-def test_history_sampling_retention_cleanup_and_reports(tmp_path: Path) -> None:
-    hist_db = tmp_path / "data" / "history.db"
-    hl = HistoryLogger(hist_db, sample_seconds=30.0, retention_days=7, max_mb=50.0)
-    bus = Bus(
-        vehicle_no="KA57HIST1",
-        route_no="500-CA",
-        lat=12.97,
-        lon=77.57,
-        updated_at="2026-12-14T00:00:00Z",
-        bus_type=BusType.VAJRA,
-        in_service=True,
-        source="reclaim_primary",
-    )
-    t_old = time.time() - (10 * 86400)
-    t_now = time.time()
-    hl._last_cleanup_at = t_now - 100.0
-    assert hl.record_poll([bus], source="reclaim_primary", ok=True, age_seconds=1.0, error=None, now_epoch=t_old) == 1
-    assert hl.record_poll([bus], source="reclaim_primary", ok=True, age_seconds=2.0, error=None, now_epoch=t_now - 10) == 1
-    # Within 30s sample_seconds -> skipped position write cleanly
-    assert hl.record_poll([bus], source="reclaim_primary", ok=True, age_seconds=3.0, error=None, now_epoch=t_now) == 0
-
-    clean_res = hl.cleanup(now_epoch=t_now)
-    assert clean_res["deleted_positions"] == 1
-    assert clean_res["deleted_polls"] == 1
-
-    rep = compute_history_report(hist_db)
-    assert rep["status"] == "ok"
-    assert rep["metrics"]["position_rows"] == 1
-    assert len(rep["hourly"]) >= 1
-
-
-def test_security_rate_limit_health_503_alerts_and_param_validation(tmp_path: Path) -> None:
+def test_security_rate_limit_health_503_and_param_validation(tmp_path: Path) -> None:
     # 1. Production startup guard fails if debug endpoints enabled
     prod_bad = Settings(
         db_path=tmp_path / "data" / "bmtc.db",
@@ -896,6 +808,7 @@ def test_security_rate_limit_health_503_alerts_and_param_validation(tmp_path: Pa
         planner_timeout_s=1.2,
         holidays=frozenset(),
         env_mode="production",
+        api_data_dir=tmp_path / "missing_api_data",
     )
     try:
         create_app(prod_bad)
@@ -903,10 +816,16 @@ def test_security_rate_limit_health_503_alerts_and_param_validation(tmp_path: Pa
     except RuntimeError:
         pass
 
-    # 2. Health returns 503 if DB missing OR poller enabled without active task
+    # 2. Health returns 503 if DB missing AND no static bundle attached
     cfg_503 = _make_settings(tmp_path)
     app_no_db = create_app(
-        Settings(**{**cfg_503.__dict__, "db_path": tmp_path / "missing.db"})
+        Settings(
+            **{
+                **cfg_503.__dict__,
+                "db_path": tmp_path / "missing.db",
+                "api_data_dir": tmp_path / "missing_api_data",
+            }
+        )
     )
     res_503 = TestClient(app_no_db).get("/api/health")
     assert res_503.status_code == 503
@@ -938,20 +857,6 @@ def test_security_rate_limit_health_503_alerts_and_param_validation(tmp_path: Pa
     assert "x-request-id" in r.headers
     assert r.headers.get("x-content-type-options") == "nosniff"
     assert "content-security-policy" in r.headers
-
-    # 4. External alerting hook fires on stale feed, bus drop >50%, and error spike
-    fired_webhooks: list[dict] = []
-
-    async def fake_hook(_url: str, payload: dict) -> None:
-        fired_webhooks.append(payload)
-
-    am = AlertManager(webhook_url="https://hook.local/alert", cooldown_seconds=60.0, sender=fake_hook)
-    asyncio.run(am.evaluate(age_seconds=10.0, bus_count=100, consecutive_failures=0, recent_error_rate=0.0, data_dir=tmp_path, now_epoch=1000.0))
-    drop_alerts = asyncio.run(am.evaluate(age_seconds=10.0, bus_count=40, consecutive_failures=0, recent_error_rate=0.0, data_dir=tmp_path, now_epoch=1010.0))
-    err_alerts = asyncio.run(am.evaluate(age_seconds=150.0, bus_count=40, consecutive_failures=3, recent_error_rate=0.8, data_dir=tmp_path, now_epoch=1020.0))
-    assert "bus_count_drop" in drop_alerts
-    assert set(err_alerts) >= {"feed_stale", "error_rate_spike"}
-    assert len(fired_webhooks) >= 3
 
 
 def test_gtfs_refresh_verification_rejects_bad_and_rolls_back(tmp_path: Path) -> None:
@@ -993,18 +898,18 @@ def test_destination_fallback_model_mapping_and_live_3d_fields(tmp_path: Path) -
     cfg = _make_settings(tmp_path)
     db = DatabaseStore(cfg.db_path, fares_fallback_path=cfg.fares_fallback_path)
     classifier = BusTypeClassifier(cfg.bus_types_path)
-    model_resolver = BusModelResolver(cfg.bus_models_path, model_set="original")
+    model_resolver = BusModelResolver(cfg.bus_models_path)
 
-    # Deterministic model mapping for default 'original' set
-    assert model_resolver.resolve(BusType.ORDINARY) == "city-ordinary"
-    assert model_resolver.resolve(BusType.OLD_NON_LOWFLOOR) == "city-ordinary"
-    assert model_resolver.resolve(BusType.LOW_FLOOR) == "city-lowfloor"
-    assert model_resolver.resolve(BusType.FEEDER) == "city-lowfloor"
-    assert model_resolver.resolve(BusType.VAJRA) == "ac-coach"
-    assert model_resolver.resolve(BusType.AC_VOLVO) == "ac-coach"
-    assert model_resolver.resolve(BusType.VAYU_VAJRA) == "airport-ev"
-    assert model_resolver.resolve(BusType.ELECTRIC) == "ev-12m"
-    assert model_resolver.resolve(BusType.UNKNOWN) == "city-ordinary"
+    # Deterministic model mapping for Re:Claim 6-model set
+    assert model_resolver.resolve(BusType.ORDINARY) == "sarige-bs6"
+    assert model_resolver.resolve(BusType.OLD_NON_LOWFLOOR) == "sarige-bs6"
+    assert model_resolver.resolve(BusType.LOW_FLOOR) == "sarige-bs6"
+    assert model_resolver.resolve(BusType.FEEDER) == "sarige-bs6"
+    assert model_resolver.resolve(BusType.VAJRA) == "vajra-volvo"
+    assert model_resolver.resolve(BusType.AC_VOLVO) == "vajra-volvo"
+    assert model_resolver.resolve(BusType.VAYU_VAJRA) == "vayuvajra-ev"
+    assert model_resolver.resolve(BusType.ELECTRIC) == "tata-ev"
+    assert model_resolver.resolve(BusType.UNKNOWN) == "sarige-bs6"
 
     # Destination fallback chain: trip_headsign -> last stop -> Not available
     assert db.resolve_destination("T1", "R500CA", 0, [])[0] == "ITPL"
@@ -1042,9 +947,9 @@ def test_destination_fallback_model_mapping_and_live_3d_fields(tmp_path: Path) -
         model_resolver=model_resolver,
     )
     by_v = {b.vehicle_no: b for b in buses}
-    assert by_v["KA57F5808"].model_id == "city-ordinary"
+    assert by_v["KA57F5808"].model_id == "sarige-bs6"
     assert by_v["KA57F5808"].destination == "ITPL"
-    assert by_v["KA01UNK999"].model_id == "city-ordinary"
+    assert by_v["KA01UNK999"].model_id == "sarige-bs6"
     assert by_v["KA01UNK999"].destination == "Not available"
 
     # Heading derived from consecutive movement (and preserved when parked)
@@ -1084,8 +989,7 @@ def test_destination_fallback_model_mapping_and_live_3d_fields(tmp_path: Path) -
     cfg_resp = client.get("/api/meta/config")
     assert cfg_resp.status_code == 200
     assert cfg_resp.json()["enable_3d_buses"] is True
-    assert cfg_resp.json()["model_set"] == "original"
-    assert "models-original" in cfg_resp.json()["model_manifest_url"]
+    assert cfg_resp.json()["model_manifest_url"] == "/assets/models/models.json"
 
     live_resp = client.get("/api/live", params={"bbox": "77.4,12.8,77.8,13.1"})
     assert live_resp.status_code == 200
@@ -1101,33 +1005,28 @@ def test_destination_fallback_model_mapping_and_live_3d_fields(tmp_path: Path) -
         assert required_key in row
 
     stats_live = client.get("/api/stats").json()["live"]
-    assert stats_live["by_model"]["city-ordinary"] == 2
+    assert stats_live["by_model"]["sarige-bs6"] == 2
     assert stats_live["unknown_model_share_pct"] == 50.0
 
 
-def test_phase6_private_model_hash_and_prod_safety(tmp_path: Path) -> None:
+def test_reclaim_model_series_and_kill_switch(tmp_path: Path) -> None:
     from dataclasses import replace
 
     cfg = _make_settings(tmp_path, enable_debug_endpoints=False)
-    priv_resolver = BusModelResolver(cfg.bus_models_path, model_set="private")
+    resolver = BusModelResolver(cfg.bus_models_path)
 
-    # Single default ordinary fallback + evidence-gated rules (no hash randomization)
-    m1 = priv_resolver.resolve(BusType.ORDINARY, vehicle_no="KA42F5808")
-    m2 = priv_resolver.resolve(BusType.ORDINARY, vehicle_no="KA42F5809")
-    assert m1 == "ordinary-bs4" and m2 == "ordinary-bs4"
-    assert priv_resolver.resolve(BusType.ORDINARY, vehicle_no="KA57F5808") == "sarige-bs6"
-    assert priv_resolver.resolve(BusType.FEEDER, vehicle_no="KA01F1") == "ordinary-bs4"
-    assert priv_resolver.resolve(BusType.VAJRA, vehicle_no="KA01F2") == "vajra-volvo"
-    assert priv_resolver.resolve(BusType.VAYU_VAJRA, vehicle_no="KA01F3") == "vayuvajra-ev"
-    assert priv_resolver.resolve(BusType.ELECTRIC, vehicle_no="KA51AK0583") == "tata-ev"
+    m1 = resolver.resolve(BusType.ORDINARY, vehicle_no="KA42F5808")
+    m2 = resolver.resolve(BusType.ORDINARY, vehicle_no="KA42F5809")
+    assert m1 == "sarige-bs6" and m2 == "sarige-bs6"
+    assert resolver.resolve(BusType.ORDINARY, vehicle_no="KA57F5808") == "sarige-bs6"
+    assert resolver.resolve(BusType.FEEDER, vehicle_no="KA01F1") == "ordinary-bs4"
+    assert resolver.resolve(BusType.VAJRA, vehicle_no="KA01F2") == "vajra-volvo"
+    assert resolver.resolve(BusType.VAYU_VAJRA, vehicle_no="KA01F3") == "vayuvajra-ev"
+    assert resolver.resolve(BusType.ELECTRIC, vehicle_no="KA51AK0583") == "tata-ev"
 
-    # Production mode must refuse private model set at startup
-    bad_prod = replace(cfg, env_mode="production", model_set="private")
-    try:
-        create_app(bad_prod)
-        raise AssertionError("Expected RuntimeError when model_set=private in production")
-    except RuntimeError as exc:
-        assert "private" in str(exc).lower()
+    off_cfg = replace(cfg, env_mode="production", enable_3d_buses=False)
+    off_client = TestClient(create_app(off_cfg))
+    assert off_client.get("/api/meta/config").json()["enable_3d_buses"] is False
 
 
 def test_phase6_search_normalization_aliases_and_direct_plan(tmp_path: Path) -> None:
@@ -1191,8 +1090,8 @@ def test_phase6_search_normalization_aliases_and_direct_plan(tmp_path: Path) -> 
     assert any("Majestic" in s["stop_name"] for s in stops)
     assert "route_count" in stops[0]
 
-    # Direct buses shortcut between S1 and S3 (R500CA Vajra 08:00->08:20)
-    direct = client.get("/api/direct", params={"from": "S1", "to": "S3", "when": "07:50"})
+    # Direct buses shortcut between S1 and S3 (R500CA Vajra 08:00->08:20 on a weekday)
+    direct = client.get("/api/direct", params={"from": "S1", "to": "S3", "when": "2026-12-14T07:50:00+05:30"})
     assert direct.status_code == 200
     djson = direct.json()
     assert djson["count"] >= 1
@@ -1202,7 +1101,7 @@ def test_phase6_search_normalization_aliases_and_direct_plan(tmp_path: Path) -> 
     # Planner sort + AC-only filter + follow-up next_departures chip (08:15)
     plan = client.get(
         "/api/plan",
-        params={"from": "S1", "to": "S3", "when": "07:50", "ac_only": "true", "sort": "fastest"},
+        params={"from": "S1", "to": "S3", "when": "2026-12-14T07:50:00+05:30", "ac_only": "true", "sort": "fastest"},
     )
     assert plan.status_code == 200
     opts = plan.json()["options"]
@@ -1215,12 +1114,11 @@ def test_phase6_search_normalization_aliases_and_direct_plan(tmp_path: Path) -> 
 def test_vercel_serverless_live_only_and_ensure_fresh(tmp_path: Path, monkeypatch) -> None:
     from backend.config import load_settings
 
-    # Simulate Vercel serverless environment where data/bmtc.db is absent (gitignored)
+    # Simulate Vercel serverless environment when BOTH SQLite and api/_data are missing
     monkeypatch.setenv("VERCEL", "1")
     monkeypatch.setenv("BMTC_DB_PATH", str(tmp_path / "missing" / "bmtc.db"))
+    monkeypatch.setenv("BMTC_API_DATA_DIR", str(tmp_path / "missing_api_data"))
     monkeypatch.setenv("BMTC_SNAPSHOT_PATH", str(tmp_path / "live_snapshot.json"))
-    monkeypatch.setenv("BMTC_ETA_LOG_PATH", str(tmp_path / "eta_log.db"))
-    monkeypatch.setenv("BMTC_HISTORY_DB_PATH", str(tmp_path / "history.db"))
     monkeypatch.setenv("BMTC_LOG_DIR", str(tmp_path / "logs"))
 
     cfg = load_settings()

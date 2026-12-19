@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import gzip
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -24,7 +25,7 @@ from backend.db import DatabaseStore  # noqa: E402
 
 _CFG = load_settings()
 _CLASSIFIER = BusTypeClassifier(_CFG.bus_types_path)
-_MODEL_RESOLVER = BusModelResolver(_CFG.bus_models_path, model_set="original")
+_MODEL_RESOLVER = BusModelResolver(_CFG.bus_models_path)
 _ROUTE_RESOLVER = RouteKeyResolver(_CFG.routes_lookup_path)
 _DB_EMPTY = DatabaseStore(Path("/nonexistent/bmtc.db"))
 _CACHE_LOCK = asyncio.Lock()
@@ -44,6 +45,8 @@ app.add_middleware(
 
 async def _refresh_if_needed() -> tuple[list[dict], bool, float | None]:
     global _CACHED_BUSES, _CACHED_EPOCH, _FILTER_COUNTS_CACHE
+    if os.getenv("DISABLE_RECLAIM_UPSTREAM", "0").strip().lower() in ("1", "true", "yes"):
+        return [], True, None
     now = time.time()
     if _CACHED_BUSES and (now - _CACHED_EPOCH) < 5.0:
         return _CACHED_BUSES, False, round(now - _CACHED_EPOCH, 1)
@@ -152,17 +155,19 @@ async def get_live_proxy(
                 continue
         out.append(b)
 
+    paused = os.getenv("DISABLE_RECLAIM_UPSTREAM", "0").strip().lower() in ("1", "true", "yes")
     payload = {
-        "buses": out,
-        "count": len(out),
-        "total_count": len(buses),
-        "in_service_count": _FILTER_COUNTS_CACHE.get("in_service", 0),
-        "filter_counts": _FILTER_COUNTS_CACHE,
+        "buses": [] if paused else out,
+        "count": 0 if paused else len(out),
+        "total_count": 0 if paused else len(buses),
+        "in_service_count": 0 if paused else _FILTER_COUNTS_CACHE.get("in_service", 0),
+        "filter_counts": {} if paused else _FILTER_COUNTS_CACHE,
         "depots": [],
-        "stale": stale,
+        "paused": paused,
+        "stale": True if paused else stale,
         "age_seconds": age_s,
         "updated_at": None,
-        "source": "vercel_proxy",
+        "source": "paused" if paused else "vercel_proxy",
         "credit": "reclaim.city",
     }
     raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")

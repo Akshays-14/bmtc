@@ -8,12 +8,63 @@ export class StatusBannerController {
   private errorEl: HTMLElement;
   private errorTimer: number | null = null;
 
+  private staleState: { stale: boolean; ageSeconds: number | null; paused: boolean } = {
+    stale: false,
+    ageSeconds: null,
+    paused: false,
+  };
+  private sourceState: { label: string | null; backendDown: boolean; isFallback: boolean } = {
+    label: null,
+    backendDown: false,
+    isFallback: false,
+  };
+  private versionWarning: string | null = null;
+
   constructor() {
     this.staleEl = document.getElementById("stale-banner") as HTMLElement;
     this.sourceEl = document.getElementById("source-banner");
     this.versionEl = document.getElementById("version-banner");
     this.pickEl = document.getElementById("pick-banner") as HTMLElement;
     this.errorEl = document.getElementById("error-banner") as HTMLElement;
+    if (this.sourceEl) this.sourceEl.classList.add("hidden");
+    if (this.versionEl) this.versionEl.classList.add("hidden");
+  }
+
+  private renderUnifiedStatusBanner(): void {
+    // Keep at most ONE compact status pill visible on the map.
+    if (this.sourceEl) this.sourceEl.classList.add("hidden");
+    if (this.versionEl) this.versionEl.classList.add("hidden");
+
+    const { stale, ageSeconds, paused } = this.staleState;
+    let text = "";
+    let warn = true;
+
+    if (paused || (stale && ageSeconds !== null && ageSeconds > 180)) {
+      text = t("live_paused");
+      warn = true;
+    } else if (stale) {
+      text =
+        ageSeconds === null
+          ? t("live_unavailable")
+          : t("live_delayed", { s: Math.round(ageSeconds) });
+      warn = true;
+    } else if (this.versionWarning) {
+      text = this.versionWarning;
+      warn = true;
+    } else if (this.sourceState.backendDown && this.sourceState.label) {
+      text = this.sourceState.label;
+      warn = false;
+    }
+
+    if (!text) {
+      this.staleEl.textContent = "";
+      this.staleEl.classList.add("hidden");
+      return;
+    }
+    this.staleEl.textContent = text;
+    this.staleEl.classList.toggle("banner-warn", warn);
+    this.staleEl.classList.toggle("banner-info", !warn);
+    this.staleEl.classList.remove("hidden");
   }
 
   setSourceBanner(
@@ -21,48 +72,18 @@ export class StatusBannerController {
     backendDown: boolean,
     isFallback: boolean
   ): void {
-    if (!this.sourceEl) return;
-    if (!label || (!backendDown && !isFallback)) {
-      this.sourceEl.textContent = "";
-      this.sourceEl.classList.add("hidden");
-      this.sourceEl.classList.remove("banner-warn");
-      this.sourceEl.classList.add("banner-info");
-      return;
-    }
-    const prefix = backendDown
-      ? "Backend unreachable — "
-      : "Live source: ";
-    this.sourceEl.textContent = `${prefix}${label}`;
-    this.sourceEl.classList.remove("hidden");
-    this.sourceEl.classList.toggle("banner-warn", backendDown);
-    this.sourceEl.classList.toggle("banner-info", !backendDown);
+    this.sourceState = { label, backendDown, isFallback };
+    this.renderUnifiedStatusBanner();
   }
 
   setVersionWarning(message: string | null): void {
-    if (!this.versionEl) return;
-    if (!message) {
-      this.versionEl.textContent = "";
-      this.versionEl.classList.add("hidden");
-      return;
-    }
-    this.versionEl.textContent = message;
-    this.versionEl.classList.remove("hidden");
+    this.versionWarning = message;
+    this.renderUnifiedStatusBanner();
   }
 
-  setStale(stale: boolean, ageSeconds: number | null): void {
-    if (!stale) {
-      this.staleEl.classList.add("hidden");
-      this.staleEl.textContent = "";
-      return;
-    }
-    if (ageSeconds === null) {
-      this.staleEl.textContent = t("live_unavailable");
-    } else {
-      this.staleEl.textContent = t("live_delayed", {
-        s: Math.round(ageSeconds),
-      });
-    }
-    this.staleEl.classList.remove("hidden");
+  setStale(stale: boolean, ageSeconds: number | null, paused = false): void {
+    this.staleState = { stale, ageSeconds, paused };
+    this.renderUnifiedStatusBanner();
   }
 
   setPickHint(message: string | null): void {

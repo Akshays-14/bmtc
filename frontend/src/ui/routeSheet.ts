@@ -294,8 +294,8 @@ export class RouteSheetController {
         ${modeHint}
         <div class="trd-wrap ${backDir ? "is-two-col" : "is-one-col"}">
           <div class="trd-col-headers">
-            <div class="trd-hdr trd-hdr-going">GOING ▼ <small>(${goingDir?.trip_count ?? 0}/day)</small></div>
-            ${backDir ? `<div class="trd-hdr trd-hdr-back">COMING BACK ▲ <small>(${backDir.trip_count}/day)</small></div>` : ""}
+            <div class="trd-hdr trd-hdr-going">${escapeHtml(t("route_going"))} ▼ <small>(${goingDir?.trip_count ?? 0}/day)</small></div>
+            ${backDir ? `<div class="trd-hdr trd-hdr-back">${escapeHtml(t("route_coming_back"))} ▲ <small>(${backDir.trip_count}/day)</small></div>` : ""}
           </div>
           <div class="trd-hub-banner">${escapeHtml(headerTitle)}</div>
           <div class="trd-rows">${rowsHtml.join("")}</div>

@@ -378,15 +378,12 @@ export class BusAnimator {
     avg_fps: number;
     avg_frame_ms: number;
     visible_3d: number;
-    private_3d: number;
-    original_3d: number;
     capped_dots: number;
     draw_calls: number;
     tris_on_screen: number;
     lod_counts: { lod0: number; lod1: number; lod2: number };
     perf_profile: { avg_geojson_ms: number; avg_3d_set_ms: number; avg_3d_render_ms: number };
     lod: string;
-    model_set: string;
     model_kb: number;
     model_tris: number;
     enabled: boolean;
@@ -483,8 +480,6 @@ export class BusAnimator {
       avg_fps: Number(((frames * 1000) / Math.max(1, elapsedMs)).toFixed(1)),
       avg_frame_ms: Number((elapsedMs / Math.max(1, frames)).toFixed(2)),
       visible_3d: stats3d?.visible3dCount ?? 0,
-      private_3d: stats3d?.privateHighDetailCount ?? 0,
-      original_3d: stats3d?.originalInstancedCount ?? 0,
       capped_dots: stats3d?.cappedDotCount ?? 0,
       draw_calls: stats3d?.drawCalls ?? 0,
       tris_on_screen: stats3d?.trianglesOnScreen ?? 0,
@@ -495,7 +490,6 @@ export class BusAnimator {
         avg_3d_render_ms: Number((stats3d?.avgRenderMs ?? 0).toFixed(2)),
       },
       lod: stats3d?.lod ?? "dots",
-      model_set: stats3d?.modelSet ?? "original",
       model_kb: Number(((stats3d?.modelBytes ?? 0) / 1024).toFixed(1)),
       model_tris: stats3d?.modelTriangles ?? 0,
       enabled: stats3d?.enabled ?? false,

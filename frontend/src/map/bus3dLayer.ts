@@ -16,19 +16,14 @@ import {
   select3DBusesWithCap,
   shortestAngleDeltaDeg,
   smoothBearingDeg,
-  splitBoardSurfaceQuads,
-  splitPlateSurfaceQuads,
   type LodLevel,
   type ModelManifest,
-  type ModelSetKind,
-  type SplitGeometryData,
 } from "./bus3dUtils";
 import { TextAtlasManager } from "./textAtlas";
 
 export interface Bus3DStats {
   enabled: boolean;
   active: boolean;
-  modelSet: ModelSetKind;
   lod: LodLevel;
   modelsLoaded: boolean;
   modelBytes: number;
@@ -37,8 +32,6 @@ export interface Bus3DStats {
   timeToFirst3dMs: number | null;
   visible3dCount: number;
   effectiveBudget: number;
-  privateHighDetailCount: number;
-  originalInstancedCount: number;
   lodCounts: { lod0: number; lod1: number; lod2: number };
   cappedDotCount: number;
   drawCalls: number;
@@ -56,31 +49,7 @@ interface InstancedPartWithTris {
   cellAttr?: THREE.InstancedBufferAttribute | null;
 }
 
-interface OriginalParts {
-  id: string;
-  body: THREE.BufferGeometry | null;
-  bodyMaterial: THREE.Material | null;
-  glass: THREE.BufferGeometry | null;
-  glassMaterial: THREE.Material | null;
-  wheels: THREE.BufferGeometry | null;
-  wheelsMaterial: THREE.Material | null;
-  frontSideBoard: THREE.BufferGeometry | null;
-  rearBoard: THREE.BufferGeometry | null;
-  plate: THREE.BufferGeometry | null;
-}
-
-interface ModelInstancedGroup {
-  id: string;
-  capacity: number;
-  body: InstancedPartWithTris;
-  glass: InstancedPartWithTris;
-  wheels: InstancedPartWithTris;
-  frontSideBoard: InstancedPartWithTris;
-  rearBoard: InstancedPartWithTris;
-  plate: InstancedPartWithTris;
-}
-
-interface PrivateLodInstancedGroup {
+interface ReclaimLodInstancedGroup {
   id: string;
   lod: 0 | 1 | 2;
   capacity: number;
@@ -91,21 +60,6 @@ interface PrivateLodInstancedGroup {
   interior: InstancedPartWithTris;
   boards: InstancedPartWithTris;
   plates: InstancedPartWithTris;
-}
-
-interface PrivateLodManifestEntry {
-  id: string;
-  lod0File: string;
-  lod0Triangles: number;
-  lod1File: string;
-  lod1Triangles: number;
-  lod2File: string;
-  lod2Triangles: number;
-}
-
-interface PrivateLodManifest {
-  version: string;
-  models: PrivateLodManifestEntry[];
 }
 
 interface BearingState {
@@ -134,16 +88,6 @@ function countGeomTris(geom: THREE.BufferGeometry | null): number {
   if (geom.index) return Math.floor(geom.index.count / 3);
   const pos = geom.attributes.position;
   return pos ? Math.floor(pos.count / 3) : 0;
-}
-
-function toGeometryFromSplit(split: SplitGeometryData | null): THREE.BufferGeometry | null {
-  if (!split || split.positions.length === 0) return null;
-  const geom = new THREE.BufferGeometry();
-  geom.setAttribute("position", new THREE.BufferAttribute(split.positions, 3));
-  geom.setAttribute("normal", new THREE.BufferAttribute(split.normals, 3));
-  geom.setAttribute("uv", new THREE.BufferAttribute(split.uvs, 2));
-  geom.setIndex(new THREE.BufferAttribute(split.indices, 1));
-  return geom;
 }
 
 function ensureIndexedWithAttrs(
@@ -207,74 +151,6 @@ function mergePreparedGeoms(parts: THREE.BufferGeometry[]): THREE.BufferGeometry
   return merged ?? null;
 }
 
-function bakeAndMergeOriginalMeshes(
-  root: THREE.Object3D,
-  meshNames: string[],
-  materialOpts: { transparent?: boolean; opacity?: number; roughness?: number; metalness?: number } = {},
-): { geometry: THREE.BufferGeometry; material: THREE.Material } | null {
-  const nameSet = new Set(meshNames);
-  const parts: THREE.BufferGeometry[] = [];
-  let pickedMat: THREE.Material | null = null;
-  root.updateMatrixWorld(true);
-
-  root.traverse((obj) => {
-    const mesh = obj as THREE.Mesh;
-    if (!mesh.isMesh) return;
-    const hit = nameSet.has(mesh.name) || (obj.parent ? nameSet.has(obj.parent.name) : false);
-    if (!hit) return;
-
-    const rawMat = (Array.isArray(mesh.material) ? mesh.material[0] : mesh.material) as
-      | THREE.MeshStandardMaterial
-      | undefined;
-    if (!pickedMat && rawMat) pickedMat = rawMat;
-
-    const g0 = mesh.geometry.clone();
-    g0.applyMatrix4(mesh.matrixWorld);
-    const col = rawMat?.color ?? new THREE.Color(0.8, 0.8, 0.8);
-    const g = ensureIndexedWithAttrs(g0, { bakeColor: col, keepUv: false });
-    g0.dispose();
-    parts.push(g);
-  });
-
-  const merged = mergePreparedGeoms(parts);
-  if (!merged) return null;
-
-  const isGlass = Boolean(materialOpts.transparent);
-  const srcStd = pickedMat as THREE.MeshStandardMaterial | null;
-  const mat = new THREE.MeshStandardMaterial({
-    color: 0xffffff,
-    vertexColors: true,
-    roughness: materialOpts.roughness ?? srcStd?.roughness ?? (isGlass ? 0.14 : 0.45),
-    metalness: materialOpts.metalness ?? srcStd?.metalness ?? (isGlass ? 0.2 : 0.08),
-    transparent: isGlass || Boolean(srcStd?.transparent),
-    opacity: materialOpts.opacity ?? srcStd?.opacity ?? 1.0,
-    depthWrite: !isGlass,
-    depthTest: true,
-    side: THREE.DoubleSide,
-  });
-
-  return { geometry: merged, material: mat };
-}
-
-function extractRawSurfaceGeometry(
-  root: THREE.Object3D,
-  meshName: string,
-): THREE.BufferGeometry | null {
-  const parts: THREE.BufferGeometry[] = [];
-  root.updateMatrixWorld(true);
-  root.traverse((obj) => {
-    const mesh = obj as THREE.Mesh;
-    if (!mesh.isMesh) return;
-    if (mesh.name !== meshName && obj.parent?.name !== meshName) return;
-    const g0 = mesh.geometry.clone();
-    g0.applyMatrix4(mesh.matrixWorld);
-    const g = ensureIndexedWithAttrs(g0, { bakeColor: null, keepUv: true });
-    g0.dispose();
-    parts.push(g);
-  });
-  return mergePreparedGeoms(parts);
-}
-
 function createInstanced(
   geom: THREE.BufferGeometry | null,
   mat: THREE.Material | null,
@@ -298,11 +174,8 @@ function createInstanced(
 }
 
 export interface Bus3DLayerOptions {
-  modelSet?: ModelSetKind;
   maxBuses?: number;
   manifestUrl?: string;
-  privateLodManifestUrl?: string;
-  fallbackManifestUrl?: string;
   dracoDecoderPath?: string;
   onCappedDotsChanged?: (cappedVehicles: Set<string>) => void;
   onFallback?: (reason: "webgl2_unavailable" | "models_failed" | "low_fps") => void;
@@ -322,9 +195,7 @@ export class Bus3DCustomLayer implements CustomLayerInterface {
   private atlasMat: THREE.MeshBasicMaterial | null = null;
   private dracoLoader: DRACOLoader | null = null;
 
-  private modelSet: ModelSetKind;
   private manifestUrl: string;
-  private privateLodManifestUrl: string;
   private dracoDecoderPath: string;
   private maxBuses: number;
   private effectiveBudget: number;
@@ -341,10 +212,8 @@ export class Bus3DCustomLayer implements CustomLayerInterface {
   private buses: Bus[] = [];
   private bearingStates = new Map<string, BearingState>();
   private cellCache = new Map<string, CachedCellIndices>();
-  private modelGroups = new Map<string, ModelInstancedGroup>();
-  private privateLodGroups = new Map<string, [PrivateLodInstancedGroup | null, PrivateLodInstancedGroup | null, PrivateLodInstancedGroup | null]>();
-  private availableOriginalIds = new Set<string>();
-  private availablePrivateIds = new Set<string>();
+  private lodGroups = new Map<string, [ReclaimLodInstancedGroup | null, ReclaimLodInstancedGroup | null, ReclaimLodInstancedGroup | null]>();
+  private availableModelIds = new Set<string>();
 
   private sharedGeometries: THREE.BufferGeometry[] = [];
   private sharedMaterials: THREE.Material[] = [];
@@ -372,8 +241,6 @@ export class Bus3DCustomLayer implements CustomLayerInterface {
   private lastAvgRenderMs = 0;
   private lastDrawCalls = 0;
   private lastVisible3d = 0;
-  private lastPrivateCount = 0;
-  private lastOriginalCount = 0;
   private lastCappedCount = 0;
   private lastLod: LodLevel = "dots";
   private lastCappedSetKey = "";
@@ -392,20 +259,9 @@ export class Bus3DCustomLayer implements CustomLayerInterface {
   private readonly tmpOrigin = new THREE.Matrix4();
 
   constructor(opts: Bus3DLayerOptions = {}) {
-    this.modelSet = opts.modelSet ?? "original";
-    const defaultCap = this.modelSet === "private" ? PRIVATE_DEFAULT_CAP : 400;
-    this.maxBuses = opts.maxBuses ?? defaultCap;
-    if (this.modelSet === "private" && this.maxBuses > 220) {
-      this.maxBuses = PRIVATE_DEFAULT_CAP;
-    }
+    this.maxBuses = Math.min(opts.maxBuses ?? PRIVATE_DEFAULT_CAP, 220);
     this.effectiveBudget = this.maxBuses;
-    this.manifestUrl =
-      opts.manifestUrl ??
-      (this.modelSet === "private"
-        ? "/assets/models-private/models.json"
-        : "/assets/models-original/models.json");
-    this.privateLodManifestUrl =
-      opts.privateLodManifestUrl ?? "/assets/models-private-lod/models.json";
+    this.manifestUrl = opts.manifestUrl ?? "/assets/models/models.json";
     this.dracoDecoderPath = opts.dracoDecoderPath ?? "/assets/draco/";
     this.onCappedDotsChanged = opts.onCappedDotsChanged;
     this.onFallback = opts.onFallback;
@@ -517,6 +373,12 @@ export class Bus3DCustomLayer implements CustomLayerInterface {
     this.map?.triggerRepaint();
   }
 
+  refreshLanguage(): void {
+    this.cellCache.clear();
+    this.instancesDirty = true;
+    this.map?.triggerRepaint();
+  }
+
   setBuses(buses: Bus[]): void {
     this.buses = buses;
     const seen = new Set<string>();
@@ -569,7 +431,6 @@ export class Bus3DCustomLayer implements CustomLayerInterface {
     return {
       enabled: this.enabled,
       active: this.enabled && lod !== "dots" && this.loadState === "ready",
-      modelSet: this.modelSet,
       lod,
       modelsLoaded: this.loadState === "ready",
       modelBytes: this.totalModelBytes,
@@ -578,8 +439,6 @@ export class Bus3DCustomLayer implements CustomLayerInterface {
       timeToFirst3dMs: this.timeToFirst3dMs,
       visible3dCount: this.lastVisible3d,
       effectiveBudget: this.effectiveBudget,
-      privateHighDetailCount: this.lastPrivateCount,
-      originalInstancedCount: this.lastOriginalCount,
       lodCounts: { ...this.lastLodCounts },
       cappedDotCount: this.lastCappedCount,
       drawCalls: this.lastDrawCalls,
@@ -593,22 +452,7 @@ export class Bus3DCustomLayer implements CustomLayerInterface {
   }
 
   private hideAll3dMeshes(): void {
-    for (const grp of this.modelGroups.values()) {
-      for (const p of [
-        grp.body,
-        grp.glass,
-        grp.wheels,
-        grp.frontSideBoard,
-        grp.rearBoard,
-        grp.plate,
-      ]) {
-        if (p.mesh) {
-          p.mesh.count = 0;
-          p.mesh.visible = false;
-        }
-      }
-    }
-    for (const tuple of this.privateLodGroups.values()) {
+    for (const tuple of this.lodGroups.values()) {
       for (const grp of tuple) {
         if (!grp) continue;
         for (const p of [
@@ -632,8 +476,6 @@ export class Bus3DCustomLayer implements CustomLayerInterface {
       this.ringMesh.visible = false;
     }
     this.lastVisible3d = 0;
-    this.lastPrivateCount = 0;
-    this.lastOriginalCount = 0;
     this.lastTrianglesOnScreen = 0;
     this.lastLodCounts = { lod0: 0, lod1: 0, lod2: 0 };
     this.lastDrawCalls = 0;
@@ -655,154 +497,12 @@ export class Bus3DCustomLayer implements CustomLayerInterface {
     void this.loadModelsAsync();
   }
 
-  private async loadOriginalSet(loader: GLTFLoader, origUrl: string): Promise<number> {
-    const resp = await fetch(origUrl);
-    if (!resp.ok) throw new Error(`Manifest ${origUrl} HTTP ${resp.status}`);
-    const manifest = (await resp.json()) as ModelManifest;
-    const baseDir = origUrl.replace(/[^/]+$/, "");
-    let bytes = 0;
-    let trisSum = 0;
-
-    const loadedParts: OriginalParts[] = [];
-    for (const entry of manifest.models) {
-      const url = `${baseDir}${entry.file}?v=${encodeURIComponent(manifest.version || "orig1")}`;
-      const mResp = await fetch(url);
-      if (!mResp.ok) throw new Error(`Original model ${entry.file} HTTP ${mResp.status}`);
-      const buf = await mResp.arrayBuffer();
-      bytes += buf.byteLength;
-      const gltf = await loader.parseAsync(buf, baseDir);
-
-      const bodyPart = bakeAndMergeOriginalMeshes(gltf.scene, [
-        "body_main",
-        "body_stripe",
-        "roof",
-        "trim",
-        "lights_front",
-        "lights_rear",
-      ]);
-      const glassPart = bakeAndMergeOriginalMeshes(gltf.scene, ["glass"], {
-        transparent: true,
-        opacity: 0.72,
-        roughness: 0.14,
-      });
-      const wheelsPart = bakeAndMergeOriginalMeshes(gltf.scene, ["wheels", "wheel_hubs"], {
-        roughness: 0.85,
-      });
-
-      let frontSideBoard: THREE.BufferGeometry | null = null;
-      let rearBoard: THREE.BufferGeometry | null = null;
-      let plate: THREE.BufferGeometry | null = null;
-
-      const rawBoard = extractRawSurfaceGeometry(gltf.scene, "board_surface");
-      if (rawBoard) {
-        const splitB = splitBoardSurfaceQuads({
-          positions: rawBoard.attributes.position.array,
-          normals: rawBoard.attributes.normal?.array,
-          uvs: rawBoard.attributes.uv?.array,
-          indices: rawBoard.index?.array ?? null,
-        });
-        const frontG = toGeometryFromSplit(splitB.front);
-        const sideG = toGeometryFromSplit(splitB.side);
-        if (frontG && sideG) {
-          frontSideBoard = mergeGeometries([frontG, sideG], false);
-          frontG.dispose();
-          sideG.dispose();
-        } else {
-          frontSideBoard = frontG ?? sideG;
-        }
-        rearBoard = toGeometryFromSplit(splitB.rear);
-        rawBoard.dispose();
-      }
-
-      const rawPlate = extractRawSurfaceGeometry(gltf.scene, "plate_surface");
-      if (rawPlate) {
-        const splitP = splitPlateSurfaceQuads({
-          positions: rawPlate.attributes.position.array,
-          normals: rawPlate.attributes.normal?.array,
-          uvs: rawPlate.attributes.uv?.array,
-          indices: rawPlate.index?.array ?? null,
-        });
-        const pf = toGeometryFromSplit(splitP.front);
-        const pr = toGeometryFromSplit(splitP.rear);
-        if (pf && pr) {
-          plate = mergeGeometries([pf, pr], false);
-          pf.dispose();
-          pr.dispose();
-        } else {
-          plate = pf ?? pr;
-        }
-        rawPlate.dispose();
-      }
-
-      trisSum += Number((entry as unknown as { triangles?: number }).triangles || 0);
-      if (bodyPart) this.sharedMaterials.push(bodyPart.material);
-      if (glassPart) this.sharedMaterials.push(glassPart.material);
-      if (wheelsPart) this.sharedMaterials.push(wheelsPart.material);
-      for (const g of [
-        bodyPart?.geometry,
-        glassPart?.geometry,
-        wheelsPart?.geometry,
-        frontSideBoard,
-        rearBoard,
-        plate,
-      ]) {
-        if (g) this.sharedGeometries.push(g);
-      }
-
-      loadedParts.push({
-        id: entry.id,
-        body: bodyPart?.geometry ?? null,
-        bodyMaterial: bodyPart?.material ?? null,
-        glass: glassPart?.geometry ?? null,
-        glassMaterial: glassPart?.material ?? null,
-        wheels: wheelsPart?.geometry ?? null,
-        wheelsMaterial: wheelsPart?.material ?? null,
-        frontSideBoard,
-        rearBoard,
-        plate,
-      });
-    }
-
-    if (!this.map) return bytes;
-    const cap = this.maxBuses;
-    for (const mp of loadedParts) {
-      const group: ModelInstancedGroup = {
-        id: mp.id,
-        capacity: cap,
-        body: createInstanced(mp.body, mp.bodyMaterial, cap, false),
-        glass: createInstanced(mp.glass, mp.glassMaterial, cap, false),
-        wheels: createInstanced(mp.wheels, mp.wheelsMaterial, cap, false),
-        frontSideBoard: createInstanced(mp.frontSideBoard, this.atlasMat, cap, true),
-        rearBoard: createInstanced(mp.rearBoard, this.atlasMat, cap, true),
-        plate: createInstanced(mp.plate, this.atlasMat, cap, true),
-      };
-      for (const p of [
-        group.body,
-        group.glass,
-        group.wheels,
-        group.frontSideBoard,
-        group.rearBoard,
-        group.plate,
-      ]) {
-        if (p.mesh) {
-          p.mesh.visible = false;
-          this.scene.add(p.mesh);
-        }
-      }
-      this.modelGroups.set(mp.id, group);
-      this.availableOriginalIds.add(mp.id);
-    }
-
-    this.totalModelTriangles = trisSum;
-    return bytes;
-  }
-
-  private buildPrivateLodGroup(
+  private buildReclaimLodGroup(
     gltfScene: THREE.Object3D,
     modelId: string,
     lod: 0 | 1 | 2,
     capacity: number,
-  ): PrivateLodInstancedGroup {
+  ): ReclaimLodInstancedGroup {
     gltfScene.updateMatrixWorld(true);
 
     const opaqueGeoms: THREE.BufferGeometry[] = [];
@@ -943,7 +643,7 @@ export class Bus3DCustomLayer implements CustomLayerInterface {
       if (m) this.sharedMaterials.push(m);
     }
 
-    const grp: PrivateLodInstancedGroup = {
+    const grp: ReclaimLodInstancedGroup = {
       id: modelId,
       lod,
       capacity,
@@ -978,40 +678,28 @@ export class Bus3DCustomLayer implements CustomLayerInterface {
     return grp;
   }
 
-  private async loadPrivateSet(loader: GLTFLoader, privUrl: string): Promise<number> {
-    const [resp, lodResp] = await Promise.all([
-      fetch(privUrl),
-      fetch(this.privateLodManifestUrl).catch(() => null),
-    ]);
-    if (!resp.ok) throw new Error(`Private manifest ${privUrl} HTTP ${resp.status}`);
+  private async loadReclaimSet(loader: GLTFLoader, manifestUrl: string): Promise<number> {
+    const resp = await fetch(manifestUrl);
+    if (!resp.ok) throw new Error(`Models manifest ${manifestUrl} HTTP ${resp.status}`);
     const manifest = (await resp.json()) as ModelManifest;
-    const lodManifest: PrivateLodManifest | null =
-      lodResp && lodResp.ok ? ((await lodResp.json()) as PrivateLodManifest) : null;
-    const lodById = new Map<string, PrivateLodManifestEntry>();
-    if (lodManifest) {
-      for (const e of lodManifest.models) lodById.set(e.id, e);
-    }
-
-    const baseDir = privUrl.replace(/[^/]+$/, "");
-    const lodBaseDir = this.privateLodManifestUrl.replace(/[^/]+$/, "");
+    const baseDir = manifestUrl.replace(/[^/]+$/, "");
     let bytes = 0;
     let trisSum = 0;
 
     const lod2MaxCap = Math.max(24, this.maxBuses - PRIVATE_LOD0_CAP - PRIVATE_LOD1_CAP + 20);
 
     for (const entry of manifest.models) {
-      const lodMeta = lodById.get(entry.id);
-      const url0 = `${baseDir}${entry.file}?v=${encodeURIComponent(manifest.version || "priv1")}`;
+      const verQ = `?v=${encodeURIComponent(manifest.version || "1")}`;
       const fetches: Promise<ArrayBuffer | null>[] = [
-        fetch(url0).then(async (r) => {
-          if (!r.ok) throw new Error(`Private model ${entry.file} HTTP ${r.status}`);
+        fetch(`${baseDir}${entry.file}${verQ}`).then(async (r) => {
+          if (!r.ok) throw new Error(`Model ${entry.file} HTTP ${r.status}`);
           return r.arrayBuffer();
         }),
-        lodMeta?.lod1File
-          ? fetch(`${lodBaseDir}${lodMeta.lod1File}`).then((r) => (r.ok ? r.arrayBuffer() : null)).catch(() => null)
+        entry.lod1File
+          ? fetch(`${baseDir}${entry.lod1File}${verQ}`).then((r) => (r.ok ? r.arrayBuffer() : null)).catch(() => null)
           : Promise.resolve(null),
-        lodMeta?.lod2File
-          ? fetch(`${lodBaseDir}${lodMeta.lod2File}`).then((r) => (r.ok ? r.arrayBuffer() : null)).catch(() => null)
+        entry.lod2File
+          ? fetch(`${baseDir}${entry.lod2File}${verQ}`).then((r) => (r.ok ? r.arrayBuffer() : null)).catch(() => null)
           : Promise.resolve(null),
       ];
 
@@ -1022,7 +710,7 @@ export class Bus3DCustomLayer implements CustomLayerInterface {
       if (buf2) bytes += buf2.byteLength;
 
       const gltf0 = await loader.parseAsync(buf0, baseDir);
-      const g0 = this.buildPrivateLodGroup(gltf0.scene, entry.id, 0, PRIVATE_LOD0_CAP);
+      const g0 = this.buildReclaimLodGroup(gltf0.scene, entry.id, 0, PRIVATE_LOD0_CAP);
       trisSum +=
         g0.opaqueBody.tris +
         g0.livery.tris +
@@ -1032,20 +720,20 @@ export class Bus3DCustomLayer implements CustomLayerInterface {
         g0.boards.tris +
         g0.plates.tris;
 
-      let g1: PrivateLodInstancedGroup | null = null;
+      let g1: ReclaimLodInstancedGroup | null = null;
       if (buf1) {
-        const gltf1 = await loader.parseAsync(buf1, lodBaseDir);
-        g1 = this.buildPrivateLodGroup(gltf1.scene, entry.id, 1, PRIVATE_LOD1_CAP);
+        const gltf1 = await loader.parseAsync(buf1, baseDir);
+        g1 = this.buildReclaimLodGroup(gltf1.scene, entry.id, 1, PRIVATE_LOD1_CAP);
       }
 
-      let g2: PrivateLodInstancedGroup | null = null;
+      let g2: ReclaimLodInstancedGroup | null = null;
       if (buf2) {
-        const gltf2 = await loader.parseAsync(buf2, lodBaseDir);
-        g2 = this.buildPrivateLodGroup(gltf2.scene, entry.id, 2, lod2MaxCap);
+        const gltf2 = await loader.parseAsync(buf2, baseDir);
+        g2 = this.buildReclaimLodGroup(gltf2.scene, entry.id, 2, lod2MaxCap);
       }
 
-      this.privateLodGroups.set(entry.id, [g0, g1, g2]);
-      this.availablePrivateIds.add(entry.id);
+      this.lodGroups.set(entry.id, [g0, g1, g2]);
+      this.availableModelIds.add(entry.id);
     }
 
     this.totalModelTriangles = trisSum;
@@ -1061,10 +749,7 @@ export class Bus3DCustomLayer implements CustomLayerInterface {
       const loader = new GLTFLoader();
       loader.setDRACOLoader(draco);
 
-      const bytes =
-        this.modelSet === "private"
-          ? await this.loadPrivateSet(loader, this.manifestUrl)
-          : await this.loadOriginalSet(loader, this.manifestUrl);
+      const bytes = await this.loadReclaimSet(loader, this.manifestUrl);
 
       if (!this.map) return;
       this.totalModelBytes = bytes;
@@ -1190,288 +875,185 @@ export class Bus3DCustomLayer implements CustomLayerInterface {
       let selectedPos: { dx: number; dy: number } | null = null;
       let trisOnScreen = 0;
 
-      if (this.modelSet === "private") {
-        // Pure private multi-LOD instancing — ZERO original models mixed in
-        const lodCounts = new Map<string, [number, number, number]>();
-        const interiorCounts = new Map<string, number>();
-        for (const id of this.privateLodGroups.keys()) {
-          lodCounts.set(id, [0, 0, 0]);
-          interiorCounts.set(id, 0);
-        }
+      const lodCounts = new Map<string, [number, number, number]>();
+      const interiorCounts = new Map<string, number>();
+      for (const id of this.lodGroups.keys()) {
+        lodCounts.set(id, [0, 0, 0]);
+        interiorCounts.set(id, 0);
+      }
 
-        let usedLod0 = 0;
-        let usedLod1 = 0;
-        let usedLod2 = 0;
+      let usedLod0 = 0;
+      let usedLod1 = 0;
+      let usedLod2 = 0;
 
-        const brightTint = new THREE.Color(0xffffff);
-        const dimTint = new THREE.Color(0x94a3b8);
+      const brightTint = new THREE.Color(0xffffff);
+      const dimTint = new THREE.Color(0x94a3b8);
 
-        for (let idx = 0; idx < buses3d.length; idx++) {
-          const bus = buses3d[idx];
-          const isSel = Boolean(selUpper && bus.vehicle_no.toUpperCase() === selUpper);
-          const privId = resolveModelId(bus, this.availablePrivateIds, "private");
-          const groupsTuple = this.privateLodGroups.get(privId);
-          if (!groupsTuple) continue;
+      for (let idx = 0; idx < buses3d.length; idx++) {
+        const bus = buses3d[idx];
+        const isSel = Boolean(selUpper && bus.vehicle_no.toUpperCase() === selUpper);
+        const modelId = resolveModelId(bus, this.availableModelIds);
+        const groupsTuple = this.lodGroups.get(modelId);
+        if (!groupsTuple) continue;
 
-          let tier: 0 | 1 | 2 = isSel
+        let tier: 0 | 1 | 2 = isSel
+          ? 0
+          : idx < PRIVATE_LOD0_CAP
             ? 0
-            : idx < PRIVATE_LOD0_CAP
-              ? 0
-              : idx < PRIVATE_LOD0_CAP + PRIVATE_LOD1_CAP
-                ? 1
-                : 2;
-          let grp = groupsTuple[tier] ?? groupsTuple[1] ?? groupsTuple[0];
-          if (!grp) continue;
+            : idx < PRIVATE_LOD0_CAP + PRIVATE_LOD1_CAP
+              ? 1
+              : 2;
+        let grp = groupsTuple[tier] ?? groupsTuple[1] ?? groupsTuple[0];
+        if (!grp) continue;
 
-          const counts = lodCounts.get(privId)!;
-          if (!isSel && counts[tier] >= grp.capacity) {
-            if (tier === 0 && groupsTuple[1] && counts[1] < groupsTuple[1].capacity) {
-              tier = 1;
-              grp = groupsTuple[1]!;
-            } else if (tier <= 1 && groupsTuple[2] && counts[2] < groupsTuple[2].capacity) {
-              tier = 2;
-              grp = groupsTuple[2]!;
-            } else {
-              continue;
-            }
-          }
-          if (counts[tier] >= grp.capacity) continue;
-
-          const slot = counts[tier];
-          counts[tier] = slot + 1;
-          if (tier === 0) usedLod0 += 1;
-          else if (tier === 1) usedLod1 += 1;
-          else usedLod2 += 1;
-
-          const busMerc = maplibregl.MercatorCoordinate.fromLngLat([bus.lon, bus.lat], 0);
-          const dx = (busMerc.x - anchorMerc.x) / meterScale;
-          const dy = (busMerc.y - anchorMerc.y) / meterScale;
-          if (isSel) {
-            selectedPos = { dx, dy };
-          }
-
-          const bs = this.bearingStates.get(bus.vehicle_no);
-          const bearingDeg = bs?.currentBearing ?? bus.heading ?? 0;
-          const zLift = isSel ? 0.14 : 0.04 + (idx % 3) * 0.015;
-          const sc = isSel ? 1.14 : 1.0;
-          this.tmpPos.set(dx, dy, zLift);
-          this.tmpEuler.set(Math.PI / 2, 0, (bearingDeg * Math.PI) / 180, "ZYX");
-          this.tmpQuat.setFromEuler(this.tmpEuler);
-          this.tmpScale.set(sc, sc, sc);
-          this.tmpMat4.compose(this.tmpPos, this.tmpQuat, this.tmpScale);
-
-          const instColor = selUpper ? (isSel ? brightTint : dimTint) : brightTint;
-          if (grp.opaqueBody.mesh) {
-            grp.opaqueBody.mesh.setMatrixAt(slot, this.tmpMat4);
-            grp.opaqueBody.mesh.setColorAt(slot, instColor);
-          }
-          if (grp.livery.mesh) {
-            grp.livery.mesh.setMatrixAt(slot, this.tmpMat4);
-            grp.livery.mesh.setColorAt(slot, instColor);
-          }
-          if (tier <= 1) {
-            grp.glass.mesh?.setMatrixAt(slot, this.tmpMat4);
-            if (showWheels) grp.wheels.mesh?.setMatrixAt(slot, this.tmpMat4);
-          }
-
-          if (tier === 0) {
-            const intSlot = interiorCounts.get(privId) ?? 0;
-            const distFromCenter = Math.hypot(dx - camCenterDx, dy - camCenterDy);
-            if (
-              (isSel || showPlates) &&
-              grp.interior.mesh &&
-              intSlot < PRIVATE_LOD0_INTERIOR_CAP &&
-              (isSel || distFromCenter <= PRIVATE_INTERIOR_MAX_DIST_M)
-            ) {
-              grp.interior.mesh.setMatrixAt(intSlot, this.tmpMat4);
-              interiorCounts.set(privId, intSlot + 1);
-            }
-
-            const cells = this.resolveCachedCells(bus, lang, showBoards || isSel, showPlates || isSel);
-            if ((showBoards || isSel) && grp.boards.mesh) {
-              grp.boards.mesh.setMatrixAt(slot, this.tmpMat4);
-              grp.boards.cellAttr?.setX(slot, cells.board);
-            }
-            if ((showPlates || isSel) && grp.plates.mesh) {
-              grp.plates.mesh.setMatrixAt(slot, this.tmpMat4);
-              grp.plates.cellAttr?.setX(slot, cells.plate);
-            }
+        const counts = lodCounts.get(modelId)!;
+        if (!isSel && counts[tier] >= grp.capacity) {
+          if (tier === 0 && groupsTuple[1] && counts[1] < groupsTuple[1].capacity) {
+            tier = 1;
+            grp = groupsTuple[1]!;
+          } else if (tier <= 1 && groupsTuple[2] && counts[2] < groupsTuple[2].capacity) {
+            tier = 2;
+            grp = groupsTuple[2]!;
+          } else {
+            continue;
           }
         }
+        if (counts[tier] >= grp.capacity) continue;
 
-        for (const [id, tuple] of this.privateLodGroups.entries()) {
-          const cntArr = lodCounts.get(id)!;
-          const intUsed = interiorCounts.get(id) ?? 0;
-          for (let tier = 0; tier < 3; tier++) {
-            const grp = tuple[tier];
-            if (!grp) continue;
-            const cnt = cntArr[tier];
+        const slot = counts[tier];
+        counts[tier] = slot + 1;
+        if (tier === 0) usedLod0 += 1;
+        else if (tier === 1) usedLod1 += 1;
+        else usedLod2 += 1;
 
-            for (const p of [grp.opaqueBody, grp.livery]) {
-              if (p.mesh) {
-                p.mesh.count = cnt;
-                p.mesh.visible = cnt > 0;
-                if (cnt > 0) {
-                  p.mesh.instanceMatrix.needsUpdate = true;
-                  if (p.mesh.instanceColor) p.mesh.instanceColor.needsUpdate = true;
-                  trisOnScreen += cnt * p.tris;
-                }
-              }
-            }
-            if (grp.glass.mesh) {
-              const showG = tier <= 1 && cnt > 0;
-              grp.glass.mesh.count = showG ? cnt : 0;
-              grp.glass.mesh.visible = showG;
-              if (showG) {
-                grp.glass.mesh.instanceMatrix.needsUpdate = true;
-                trisOnScreen += cnt * grp.glass.tris;
-              }
-            }
-            if (grp.wheels.mesh) {
-              const showW = tier <= 1 && showWheels && cnt > 0;
-              grp.wheels.mesh.count = showW ? cnt : 0;
-              grp.wheels.mesh.visible = showW;
-              if (showW) {
-                grp.wheels.mesh.instanceMatrix.needsUpdate = true;
-                trisOnScreen += cnt * grp.wheels.tris;
-              }
-            }
-            if (tier === 0) {
-              if (grp.interior.mesh) {
-                const showInt = showPlates && intUsed > 0;
-                grp.interior.mesh.count = showInt ? intUsed : 0;
-                grp.interior.mesh.visible = showInt;
-                if (showInt) {
-                  grp.interior.mesh.instanceMatrix.needsUpdate = true;
-                  trisOnScreen += intUsed * grp.interior.tris;
-                }
-              }
-              if (grp.boards.mesh) {
-                const showB = showBoards && cnt > 0;
-                grp.boards.mesh.count = showB ? cnt : 0;
-                grp.boards.mesh.visible = showB;
-                if (showB) {
-                  grp.boards.mesh.instanceMatrix.needsUpdate = true;
-                  if (grp.boards.cellAttr) grp.boards.cellAttr.needsUpdate = true;
-                  trisOnScreen += cnt * grp.boards.tris;
-                }
-              }
-              if (grp.plates.mesh) {
-                const showP = showPlates && cnt > 0;
-                grp.plates.mesh.count = showP ? cnt : 0;
-                grp.plates.mesh.visible = showP;
-                if (showP) {
-                  grp.plates.mesh.instanceMatrix.needsUpdate = true;
-                  if (grp.plates.cellAttr) grp.plates.cellAttr.needsUpdate = true;
-                  trisOnScreen += cnt * grp.plates.tris;
-                }
-              }
-            }
-          }
+        const busMerc = maplibregl.MercatorCoordinate.fromLngLat([bus.lon, bus.lat], 0);
+        const dx = (busMerc.x - anchorMerc.x) / meterScale;
+        const dy = (busMerc.y - anchorMerc.y) / meterScale;
+        if (isSel) {
+          selectedPos = { dx, dy };
         }
 
-        this.lastPrivateCount = usedLod0 + usedLod1 + usedLod2;
-        this.lastOriginalCount = 0;
-        this.lastLodCounts = { lod0: usedLod0, lod1: usedLod1, lod2: usedLod2 };
-      } else {
-        // Original lightweight instanced models
-        const countsByOriginal = new Map<string, number>();
-        for (const id of this.modelGroups.keys()) countsByOriginal.set(id, 0);
+        const bs = this.bearingStates.get(bus.vehicle_no);
+        const bearingDeg = bs?.currentBearing ?? bus.heading ?? 0;
+        const zLift = isSel ? 0.14 : 0.04 + (idx % 3) * 0.015;
+        const sc = isSel ? 1.14 : 1.0;
+        this.tmpPos.set(dx, dy, zLift);
+        this.tmpEuler.set(Math.PI / 2, 0, (bearingDeg * Math.PI) / 180, "ZYX");
+        this.tmpQuat.setFromEuler(this.tmpEuler);
+        this.tmpScale.set(sc, sc, sc);
+        this.tmpMat4.compose(this.tmpPos, this.tmpQuat, this.tmpScale);
 
-        let originalUsed = 0;
-        for (const bus of buses3d) {
-          const modelId = resolveModelId(bus, this.availableOriginalIds, "original");
-          const grp = this.modelGroups.get(modelId);
-          if (!grp) continue;
-          const slot = countsByOriginal.get(modelId) ?? 0;
-          if (slot >= grp.capacity) continue;
-          countsByOriginal.set(modelId, slot + 1);
-          originalUsed += 1;
-
-          const busMerc = maplibregl.MercatorCoordinate.fromLngLat([bus.lon, bus.lat], 0);
-          const dx = (busMerc.x - anchorMerc.x) / meterScale;
-          const dy = (busMerc.y - anchorMerc.y) / meterScale;
-          if (selUpper && bus.vehicle_no.toUpperCase() === selUpper) {
-            selectedPos = { dx, dy };
-          }
-
-          const bs = this.bearingStates.get(bus.vehicle_no);
-          const bearingDeg = bs?.currentBearing ?? bus.heading ?? 0;
-          this.tmpPos.set(dx, dy, 0);
-          this.tmpEuler.set(Math.PI / 2, 0, (bearingDeg * Math.PI) / 180, "ZYX");
-          this.tmpQuat.setFromEuler(this.tmpEuler);
-          this.tmpScale.set(1, 1, 1);
-          this.tmpMat4.compose(this.tmpPos, this.tmpQuat, this.tmpScale);
-
-          grp.body.mesh?.setMatrixAt(slot, this.tmpMat4);
+        const instColor = selUpper ? (isSel ? brightTint : dimTint) : brightTint;
+        if (grp.opaqueBody.mesh) {
+          grp.opaqueBody.mesh.setMatrixAt(slot, this.tmpMat4);
+          grp.opaqueBody.mesh.setColorAt(slot, instColor);
+        }
+        if (grp.livery.mesh) {
+          grp.livery.mesh.setMatrixAt(slot, this.tmpMat4);
+          grp.livery.mesh.setColorAt(slot, instColor);
+        }
+        if (tier <= 1) {
           grp.glass.mesh?.setMatrixAt(slot, this.tmpMat4);
           if (showWheels) grp.wheels.mesh?.setMatrixAt(slot, this.tmpMat4);
-
-          if (showBoards || showPlates) {
-            const cells = this.resolveCachedCells(bus, lang, showBoards, showPlates);
-            if (showBoards) {
-              grp.frontSideBoard.mesh?.setMatrixAt(slot, this.tmpMat4);
-              grp.rearBoard.mesh?.setMatrixAt(slot, this.tmpMat4);
-              grp.frontSideBoard.cellAttr?.setX(slot, cells.board);
-              grp.rearBoard.cellAttr?.setX(slot, cells.rear);
-            }
-            if (showPlates) {
-              grp.plate.mesh?.setMatrixAt(slot, this.tmpMat4);
-              grp.plate.cellAttr?.setX(slot, cells.plate);
-            }
-          }
         }
 
-        for (const [id, grp] of this.modelGroups.entries()) {
-          const cnt = countsByOriginal.get(id) ?? 0;
-          for (const p of [grp.body, grp.glass]) {
+        if (tier === 0) {
+          const intSlot = interiorCounts.get(modelId) ?? 0;
+          const distFromCenter = Math.hypot(dx - camCenterDx, dy - camCenterDy);
+          if (
+            (isSel || showPlates) &&
+            grp.interior.mesh &&
+            intSlot < PRIVATE_LOD0_INTERIOR_CAP &&
+            (isSel || distFromCenter <= PRIVATE_INTERIOR_MAX_DIST_M)
+          ) {
+            grp.interior.mesh.setMatrixAt(intSlot, this.tmpMat4);
+            interiorCounts.set(modelId, intSlot + 1);
+          }
+
+          const cells = this.resolveCachedCells(bus, lang, showBoards || isSel, showPlates || isSel);
+          if ((showBoards || isSel) && grp.boards.mesh) {
+            grp.boards.mesh.setMatrixAt(slot, this.tmpMat4);
+            grp.boards.cellAttr?.setX(slot, cells.board);
+          }
+          if ((showPlates || isSel) && grp.plates.mesh) {
+            grp.plates.mesh.setMatrixAt(slot, this.tmpMat4);
+            grp.plates.cellAttr?.setX(slot, cells.plate);
+          }
+        }
+      }
+
+      for (const [id, tuple] of this.lodGroups.entries()) {
+        const cntArr = lodCounts.get(id)!;
+        const intUsed = interiorCounts.get(id) ?? 0;
+        for (let tier = 0; tier < 3; tier++) {
+          const grp = tuple[tier];
+          if (!grp) continue;
+          const cnt = cntArr[tier];
+
+          for (const p of [grp.opaqueBody, grp.livery]) {
             if (p.mesh) {
               p.mesh.count = cnt;
               p.mesh.visible = cnt > 0;
               if (cnt > 0) {
                 p.mesh.instanceMatrix.needsUpdate = true;
+                if (p.mesh.instanceColor) p.mesh.instanceColor.needsUpdate = true;
                 trisOnScreen += cnt * p.tris;
               }
             }
           }
+          if (grp.glass.mesh) {
+            const showG = tier <= 1 && cnt > 0;
+            grp.glass.mesh.count = showG ? cnt : 0;
+            grp.glass.mesh.visible = showG;
+            if (showG) {
+              grp.glass.mesh.instanceMatrix.needsUpdate = true;
+              trisOnScreen += cnt * grp.glass.tris;
+            }
+          }
           if (grp.wheels.mesh) {
-            const sw = showWheels && cnt > 0;
-            grp.wheels.mesh.count = sw ? cnt : 0;
-            grp.wheels.mesh.visible = sw;
-            if (sw) {
+            const showW = tier <= 1 && showWheels && cnt > 0;
+            grp.wheels.mesh.count = showW ? cnt : 0;
+            grp.wheels.mesh.visible = showW;
+            if (showW) {
               grp.wheels.mesh.instanceMatrix.needsUpdate = true;
               trisOnScreen += cnt * grp.wheels.tris;
             }
           }
-          for (const bp of [grp.frontSideBoard, grp.rearBoard]) {
-            if (bp.mesh) {
-              const sb = showBoards && cnt > 0;
-              bp.mesh.count = sb ? cnt : 0;
-              bp.mesh.visible = sb;
-              if (sb) {
-                bp.mesh.instanceMatrix.needsUpdate = true;
-                if (bp.cellAttr) bp.cellAttr.needsUpdate = true;
-                trisOnScreen += cnt * bp.tris;
+          if (tier === 0) {
+            if (grp.interior.mesh) {
+              const showInt = showPlates && intUsed > 0;
+              grp.interior.mesh.count = showInt ? intUsed : 0;
+              grp.interior.mesh.visible = showInt;
+              if (showInt) {
+                grp.interior.mesh.instanceMatrix.needsUpdate = true;
+                trisOnScreen += intUsed * grp.interior.tris;
+              }
+            }
+            if (grp.boards.mesh) {
+              const showB = showBoards && cnt > 0;
+              grp.boards.mesh.count = showB ? cnt : 0;
+              grp.boards.mesh.visible = showB;
+              if (showB) {
+                grp.boards.mesh.instanceMatrix.needsUpdate = true;
+                if (grp.boards.cellAttr) grp.boards.cellAttr.needsUpdate = true;
+                trisOnScreen += cnt * grp.boards.tris;
+              }
+            }
+            if (grp.plates.mesh) {
+              const showP = showPlates && cnt > 0;
+              grp.plates.mesh.count = showP ? cnt : 0;
+              grp.plates.mesh.visible = showP;
+              if (showP) {
+                grp.plates.mesh.instanceMatrix.needsUpdate = true;
+                if (grp.plates.cellAttr) grp.plates.cellAttr.needsUpdate = true;
+                trisOnScreen += cnt * grp.plates.tris;
               }
             }
           }
-          if (grp.plate.mesh) {
-            const sp = showPlates && cnt > 0;
-            grp.plate.mesh.count = sp ? cnt : 0;
-            grp.plate.mesh.visible = sp;
-            if (sp) {
-              grp.plate.mesh.instanceMatrix.needsUpdate = true;
-              if (grp.plate.cellAttr) grp.plate.cellAttr.needsUpdate = true;
-              trisOnScreen += cnt * grp.plate.tris;
-            }
-          }
         }
-
-        this.lastPrivateCount = 0;
-        this.lastOriginalCount = originalUsed;
-        this.lastLodCounts = { lod0: originalUsed, lod1: 0, lod2: 0 };
       }
 
+      this.lastLodCounts = { lod0: usedLod0, lod1: usedLod1, lod2: usedLod2 };
       this.lastTrianglesOnScreen = trisOnScreen;
       this.atlas?.flushIfDirty();
 
@@ -1566,24 +1148,8 @@ export class Bus3DCustomLayer implements CustomLayerInterface {
 
   dispose(): void {
     this.hideAll3dMeshes();
-    for (const grp of this.modelGroups.values()) {
-      for (const p of [
-        grp.body,
-        grp.glass,
-        grp.wheels,
-        grp.frontSideBoard,
-        grp.rearBoard,
-        grp.plate,
-      ]) {
-        if (p.mesh) {
-          this.scene.remove(p.mesh);
-          p.mesh.geometry.dispose();
-        }
-      }
-    }
-    this.modelGroups.clear();
 
-    for (const tuple of this.privateLodGroups.values()) {
+    for (const tuple of this.lodGroups.values()) {
       for (const grp of tuple) {
         if (!grp) continue;
         for (const p of [
@@ -1602,7 +1168,7 @@ export class Bus3DCustomLayer implements CustomLayerInterface {
         }
       }
     }
-    this.privateLodGroups.clear();
+    this.lodGroups.clear();
 
     for (const g of this.sharedGeometries) g.dispose();
     this.sharedGeometries = [];

@@ -1,7 +1,7 @@
 import { fetchBusDetail } from "../api/client";
 import { APP_CONFIG } from "../config";
 import { getLang, localizedStopName, t } from "../i18n";
-import { formatPlateText, resolveDestinationLabel } from "../map/bus3dUtils";
+import { formatPlateText, isElectricModelSeries, resolveDestinationLabel } from "../map/bus3dUtils";
 import { getWatchedBus, pushRecentBus, setWatchedBus } from "../state/storage";
 import type { BusDetailResponse } from "../types/api";
 import { BUS_TYPE_META } from "../types/bus";
@@ -67,6 +67,12 @@ export class BusSheetController {
     this.currentBus = null;
     this.el.classList.add("hidden");
     this.callbacks.onClose?.();
+  }
+
+  rerenderIfVisible(): void {
+    if (this.currentBus && !this.el.classList.contains("hidden")) {
+      this.render(this.currentBus);
+    }
   }
 
   private render(res: BusDetailResponse): void {
@@ -149,7 +155,7 @@ export class BusSheetController {
     const alsoHtml =
       alsoList.length > 0
         ? `
-          <div class="sub-section-title">ALSO ON THIS ROUTE (${alsoCount})</div>
+          <div class="sub-section-title">${escapeHtml(t("bus_also_on_route"))} (${alsoCount})</div>
           <div class="also-route-strip">
             ${alsoList
               .map(
@@ -166,7 +172,7 @@ export class BusSheetController {
     const workingsHtml =
       workings.length > 0
         ? `
-          <div class="sub-section-title">${workings.length} WORKINGS ON THIS SERVICE</div>
+          <div class="sub-section-title">${workings.length} ${escapeHtml(t("bus_workings"))}</div>
           <div class="workings-list">
             ${workings
               .map(
@@ -207,16 +213,26 @@ export class BusSheetController {
           </svg>
           <div class="bus-hero-info">
             <div><strong>${escapeHtml(typeMeta.label)}</strong> · ${escapeHtml(acWord)} · ${escapeHtml(statusWord)}</div>
-            <div class="sheet-meta">${escapeHtml(t("bus_illustrative_model"))}${b.model_id ? ` · ${escapeHtml(b.model_id)}` : ""}${b.model_verified ? " (verified rule)" : ""}</div>
+            <div class="sheet-meta">${
+              b.model_verified
+                ? `3D model: ${escapeHtml(b.model_id || "bus")} (by registration series)`
+                : `${escapeHtml(t("bus_illustrative_model"))}${b.model_id ? ` · ${escapeHtml(b.model_id)}` : ""}`
+            }</div>
             <div class="sheet-meta">${escapeHtml(t("bus_speed"))}: <strong>${escapeHtml(speedStr)}</strong>${b.depot ? ` · Depot: <strong>${escapeHtml(b.depot)}</strong>` : ""}</div>
           </div>
         </div>
 
         <details class="why-type-box">
-          <summary>Why this type? (flags &amp; fields)</summary>
+          <summary>${escapeHtml(t("bus_why_type"))}</summary>
           <div class="why-type-grid">
             <span>Service family: <strong>${escapeHtml(b.service_family || "regular")}</strong></span>
-            <span>Powertrain: <strong>${escapeHtml(b.powertrain || "not marked")}</strong></span>
+            <span>Powertrain: <strong>${escapeHtml(
+              b.powertrain && b.powertrain !== "not marked"
+                ? b.powertrain
+                : b.model_verified && isElectricModelSeries(b.model_id)
+                  ? "electric (by registration series)"
+                  : "not marked"
+            )}</strong></span>
             <span>Low floor: <strong>${escapeHtml(b.low_floor || "not marked")}</strong></span>
             <span>Raw flags: <code>${escapeHtml(rawFlagsDisplay)}</code></span>
             <span>Model rule: <strong>${escapeHtml(b.model_evidence || "service_default")}</strong></span>

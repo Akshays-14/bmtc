@@ -1,6 +1,6 @@
 [
   {
-    "name": "Regular ordinary bus with paired hb ignored",
+    "name": "Regular other non-AC bus defaults to sarige-bs6 with paired hb ignored",
     "registration": "KA42F1234",
     "flags": "hb",
     "info": null,
@@ -13,7 +13,7 @@
       "type_key": "ordinary",
       "raw_flags": "hb",
       "plate_formatted": "KA 42 F 1234",
-      "model_private": "ordinary-bs4",
+      "model": "sarige-bs6",
       "model_verified": false
     }
   },
@@ -31,7 +31,7 @@
       "type_key": "ordinary",
       "raw_flags": "hb",
       "plate_formatted": "KA 51 AK 0583",
-      "model_private": "tata-ev",
+      "model": "tata-ev",
       "model_verified": true
     }
   },
@@ -49,7 +49,7 @@
       "type_key": "vajra",
       "raw_flags": "aVu",
       "plate_formatted": "KA 01 F 9988",
-      "model_private": "vajra-volvo",
+      "model": "vajra-volvo",
       "model_verified": false
     }
   },
@@ -67,7 +67,7 @@
       "type_key": "vayu_vajra",
       "raw_flags": "aKhb",
       "plate_formatted": "KA 01 AR 3914",
-      "model_private": "vayuvajra-ev",
+      "model": "vayuvajra-ev",
       "model_verified": true
     }
   },
@@ -85,7 +85,7 @@
       "type_key": "express",
       "raw_flags": "Xhb",
       "plate_formatted": "KA 57 F 5808",
-      "model_private": "sarige-bs6",
+      "model": "sarige-bs6",
       "model_verified": true
     }
   },
@@ -103,7 +103,7 @@
       "type_key": "feeder",
       "raw_flags": "Fo",
       "plate_formatted": "KA 53 F 0412",
-      "model_private": "sarige-bs6",
+      "model": "sarige-bs6",
       "model_verified": true
     }
   },
@@ -121,7 +121,7 @@
       "type_key": "electric",
       "raw_flags": "el",
       "plate_formatted": "KA 05 AF 1111",
-      "model_private": "tata-ev",
+      "model": "tata-ev",
       "model_verified": false
     }
   },
@@ -139,7 +139,7 @@
       "type_key": "ordinary",
       "raw_flags": "Dp",
       "plate_formatted": "KA 01 F 1234",
-      "model_private": "ordinary-bs4",
+      "model": "ordinary-bs4",
       "model_verified": true
     }
   }

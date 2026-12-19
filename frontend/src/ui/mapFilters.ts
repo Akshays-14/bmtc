@@ -6,6 +6,7 @@ import {
   type MapFilterState,
 } from "../state/storage";
 import { BUS_TYPE_META } from "../types/bus";
+import { escapeHtml } from "./helpers";
 
 export interface FilterChipDef {
   id: string;
@@ -93,10 +94,11 @@ export class MapFiltersController {
   }
 
   private chipLabel(def: FilterChipDef): string {
-    if (def.id === "regular") return "Regular";
-    if (def.id === "express") return "Express";
+    if (def.id === "regular") return t("filter_regular");
+    if (def.id === "express") return t("filter_express");
     if (def.id === "ac") return t("filter_ac");
     if (def.id === "non_ac") return t("filter_non_ac");
+    if (def.id === "vajra") return t("filter_vajra_ac");
     const meta = (BUS_TYPE_META as Record<string, { label: string; label_kn?: string }>)[def.id];
     if (meta) {
       return document.documentElement.lang === "kn" && meta.label_kn ? meta.label_kn : meta.label;
@@ -111,9 +113,9 @@ export class MapFiltersController {
 
     // Compact live summary bar: Regular n · Vajra (AC) n · Express n · Filters
     const summaryDefs: Array<{ id: string; label: string; dot: string }> = [
-      { id: "regular", label: "Regular", dot: BUS_TYPE_META.ordinary.color },
-      { id: "vajra", label: "Vajra (AC)", dot: BUS_TYPE_META.vajra.color },
-      { id: "express", label: "Express", dot: "#0284c7" },
+      { id: "regular", label: t("filter_regular"), dot: BUS_TYPE_META.ordinary.color },
+      { id: "vajra", label: t("filter_vajra_ac"), dot: BUS_TYPE_META.vajra.color },
+      { id: "express", label: t("filter_express"), dot: "#0284c7" },
     ];
     const summaryParts = summaryDefs
       .filter((d) => !hasCounts || (this.counts[d.id] ?? 0) > 0 || activeSet.has(d.id))
@@ -151,7 +153,7 @@ export class MapFiltersController {
 
     const filtersToggleHtml = `
       <button type="button" class="filter-chip ${filtersBtnActive ? "is-active-soft" : ""}" id="filter-route-toggle" aria-expanded="${this.showExtraControls}">
-        <span>&#9776; Filters${this.state.routeQuery.trim() ? `: ${this.state.routeQuery.trim()}` : ""}</span>
+        <span>&#9776; ${escapeHtml(t("filter_filters"))}${this.state.routeQuery.trim() ? `: ${escapeHtml(this.state.routeQuery.trim())}` : ""}</span>
       </button>
     `;
 

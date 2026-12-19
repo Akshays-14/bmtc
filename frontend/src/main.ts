@@ -12,8 +12,13 @@ import {
   fetchVersionInfo,
   reportClientError,
 } from "./api/client";
-import { LiveDeltaStreamClient } from "./api/liveStream";
-import { APP_CONFIG, DEFAULT_MODEL_SET } from "./config";
+import {
+  SW_RELOADED_VER_KEY,
+  querySwWorkerVersion,
+  shouldShowSwUpdateBanner,
+  triggerSingleSwReload,
+} from "./api/swUpdate";
+import { APP_CONFIG, getEffectivePollIntervalMs } from "./config";
 import { getLang, localizedStopName, setLang, t } from "./i18n";
 import type { Bus3DCustomLayer } from "./map/bus3dLayer";
 import { BusAnimator } from "./map/busAnimator";
@@ -36,8 +41,10 @@ import {
   initStopsLayer,
   setStopsClassicMode,
   setStopsData,
+  setStopsLanguage,
   type SelectedStop,
 } from "./map/stopsLayer";
+import { BasemapLanguageController } from "./map/mapLanguage";
 import {
   bindLocateButton,
   getLastUserCoords,
@@ -111,13 +118,30 @@ function registerServiceWorker(): void {
     return;
   }
   const bar = document.getElementById("sw-update-bar");
-  const showUpdateBar = (reg: ServiceWorkerRegistration) => {
-    if (!bar || !reg.waiting) return;
+  const showUpdateBar = async (reg: ServiceWorkerRegistration) => {
+    const waiting = reg.waiting;
+    if (!bar || !waiting) return;
+    const waitingVer = await querySwWorkerVersion(waiting);
+    let ackVer: string | null = null;
+    try {
+      ackVer = localStorage.getItem(SW_RELOADED_VER_KEY);
+    } catch {
+      ackVer = null;
+    }
+    if (!shouldShowSwUpdateBanner(waitingVer, ackVer, Boolean(navigator.serviceWorker.controller))) {
+      return;
+    }
     bar.innerHTML = `<span>${t("sw_update_ready")}</span> <button type="button" class="act-pill act-pill-primary" id="sw-reload-btn">${t("sw_reload")}</button>`;
     bar.classList.remove("hidden");
     bar.querySelector("#sw-reload-btn")?.addEventListener("click", () => {
-      reg.waiting?.postMessage({ type: "SKIP_WAITING" });
-    });
+      bar.classList.add("hidden");
+      triggerSingleSwReload(waiting, waitingVer, () => {
+        if (!refreshing) {
+          refreshing = true;
+          window.location.reload();
+        }
+      });
+    }, { once: true });
   };
 
   let refreshing = false;
@@ -132,14 +156,14 @@ function registerServiceWorker(): void {
       .register("/sw.js")
       .then((reg) => {
         if (reg.waiting && navigator.serviceWorker.controller) {
-          showUpdateBar(reg);
+          void showUpdateBar(reg);
         }
         reg.addEventListener("updatefound", () => {
           const nw = reg.installing;
           if (!nw) return;
           nw.addEventListener("statechange", () => {
             if (nw.state === "installed" && navigator.serviceWorker.controller) {
-              showUpdateBar(reg);
+              void showUpdateBar(reg);
             }
           });
         });
@@ -171,19 +195,9 @@ function applyStaticI18n(
 
 function bootstrap(): void {
   const earlyQs = new URLSearchParams(window.location.search);
-  const earlyLocal =
-    window.location.hostname === "localhost" ||
-    window.location.hostname === "127.0.0.1";
-  const earlyParamSet = earlyQs.get("modelSet");
-  const earlySet: "original" | "private" =
-    earlyLocal && (earlyParamSet === "private" || earlyParamSet === "original")
-      ? earlyParamSet
-      : earlyLocal
-        ? DEFAULT_MODEL_SET
-        : "original";
   if (earlyQs.get("models") === "1") {
     void import("./map/modelGallery").then((m) =>
-      m.mountModelGallery({ modelSet: earlySet, dracoDecoderPath: "/assets/draco/" })
+      m.mountModelGallery({ dracoDecoderPath: "/assets/draco/" })
     );
     return;
   }
@@ -320,44 +334,29 @@ function bootstrap(): void {
     });
   }
   const launchParams = new URLSearchParams(window.location.search);
-  const isLocalHost =
-    window.location.hostname === "localhost" ||
-    window.location.hostname === "127.0.0.1";
-  const devParamModelSet = isLocalHost ? launchParams.get("modelSet") : null;
 
   let mapPickMode: "from" | "to" | null = null;
   let trackedVehicleNo: string | null = null;
   let pinPopup: maplibregl.Popup | null = null;
   let stepPopup: maplibregl.Popup | null = null;
   let lastAlertKey = "";
-  let enable3dFeatureFlag = true;
-  let max3dBuses = 400;
-  let activeModelSet: "original" | "private" =
-    devParamModelSet === "private" || devParamModelSet === "original"
-      ? devParamModelSet
-      : isLocalHost
-        ? DEFAULT_MODEL_SET
-        : "original";
-  let modelManifestUrl =
-    activeModelSet === "private"
-      ? "/assets/models-private/models.json"
-      : "/assets/models-original/models.json";
+  let enable3dFeatureFlag = APP_CONFIG.enableReclaimModels;
+  let max3dBuses = 150;
+  let modelManifestUrl = "/assets/models/models.json";
   let dracoDecoderPath = "/assets/draco/";
   let layer3d: Bus3DCustomLayer | null = null;
   let loading3dPromise: Promise<void> | null = null;
   const animator = new BusAnimator(map);
+  const basemapLang = new BasemapLanguageController();
   animator.setReduceMotion(getReduceMotion());
   const watchBanner = document.getElementById("watch-alert-banner") as HTMLElement;
   const offlineBadge = document.getElementById("offline-badge") as HTMLElement;
   const privateBadge = document.getElementById("private-model-badge");
   const onboardingCard = document.getElementById("onboarding-card");
 
-  const syncPrivateBadge = () => {
-    if (!privateBadge) return;
-    // Moved to More -> About in Phase 7 S0 so map chrome stays uncluttered.
+  if (privateBadge) {
     privateBadge.classList.add("hidden");
-  };
-  syncPrivateBadge();
+  }
 
   if (onboardingCard && !isOnboardingDismissed() && launchParams.get("bench") !== "1") {
     onboardingCard.innerHTML = `
@@ -786,7 +785,6 @@ function bootstrap(): void {
       }
     },
     is3dFeatureEnabled: () => enable3dFeatureFlag,
-    getModelSet: () => activeModelSet,
   });
 
   const search = initSearchBar({
@@ -886,11 +884,18 @@ function bootstrap(): void {
 
   function refreshAllLanguageText(): void {
     applyStaticI18n(langPillBtn, creditPrefixEl);
+    const lang = getLang();
     search.refreshPlaceholder();
     legend.rerender();
     mapFilters.rerender();
     renderFavoritesBar();
     stopCard.rerenderIfVisible();
+    busSheet.rerenderIfVisible();
+    if (layersReady) {
+      basemapLang.apply(map, lang);
+      setStopsLanguage(map, lang);
+      layer3d?.refreshLanguage();
+    }
     if (!navigator.onLine) {
       offlineBadge.textContent = t("offline_badge");
     }
@@ -976,13 +981,11 @@ function bootstrap(): void {
     loading3dPromise = import("./map/bus3dLayer")
       .then(({ Bus3DCustomLayer }) => {
         if (!layersReady || layer3d || !enable3dFeatureFlag) return;
-        const effectiveMax =
-          activeModelSet === "private" ? Math.min(max3dBuses || 150, 150) : max3dBuses;
+        const effectiveMax = Math.min(max3dBuses || 150, 150);
         layer3d = new Bus3DCustomLayer({
           maxBuses: effectiveMax,
-          modelSet: activeModelSet,
           manifestUrl: forcedBadManifest
-            ? "/assets/models-original/nonexistent.json"
+            ? "/assets/models/nonexistent.json"
             : modelManifestUrl,
           dracoDecoderPath,
           onCappedDotsChanged: (capped) => animator.setDotFallbackVehicles(capped),
@@ -1020,6 +1023,9 @@ function bootstrap(): void {
     initBusLayer(map, openBus);
     setBusLayerClassicMode(map, getClassicMode());
     setStopsClassicMode(map, getClassicMode());
+    const initLang = getLang();
+    basemapLang.apply(map, initLang);
+    setStopsLanguage(map, initLang);
 
     layersReady = true;
     applyBusLayerFilter(map, mapFilters.getState());
@@ -1045,7 +1051,7 @@ function bootstrap(): void {
         box.id = "bench-box";
         box.style.cssText =
           "position:fixed;left:10px;bottom:108px;z-index:35;background:#0f172a;color:#fff;padding:8px 12px;border-radius:10px;font-size:12px;box-shadow:0 4px 12px rgba(0,0,0,.25);max-width:360px;";
-        box.innerHTML = `<div style="font-weight:700">6,000-bus + 3D WebGL Benchmark (${escapeHtml(activeModelSet)})</div><div id="bench-result">Waiting for 3D GLB load…</div>`;
+        box.innerHTML = `<div style="font-weight:700">6,000-bus + 3D WebGL Benchmark</div><div id="bench-result">Waiting for 3D GLB load…</div>`;
         document.body.appendChild(box);
         const startWhenReady = () => {
           const st = layer3d?.getStats();
@@ -1129,6 +1135,11 @@ function bootstrap(): void {
 
   async function refreshLiveBuses(): Promise<void> {
     if (document.hidden || !navigator.onLine) return;
+    if (APP_CONFIG.disableReclaimUpstream) {
+      banners.setStale(true, null, true);
+      liveCountBadge.textContent = t("live_paused");
+      return;
+    }
     if (liveAbort) {
       liveAbort.abort();
     }
@@ -1165,7 +1176,7 @@ function bootstrap(): void {
         result.backendDown,
         result.activeTier !== "backend_api" || data.source === "reclaim_gtfs_rt"
       );
-      banners.setStale(data.stale, data.age_seconds);
+      banners.setStale(data.stale, data.age_seconds, Boolean(data.paused));
 
       if (trackedVehicleNo) {
         const match = data.buses.find((b) => b.vehicle_no === trackedVehicleNo);
@@ -1182,8 +1193,12 @@ function bootstrap(): void {
       } else {
         watchBanner.classList.add("hidden");
       }
+      liveErrorBackoffMs = 0;
     } catch (err) {
       if (err instanceof DOMException && err.name === "AbortError") return;
+      liveErrorBackoffMs = liveErrorBackoffMs
+        ? Math.min(60000, liveErrorBackoffMs * 2)
+        : Math.max(20000, getEffectivePollIntervalMs());
       banners.showError(
         err instanceof Error ? err.message : "Failed to refresh live buses.",
         5000
@@ -1191,53 +1206,8 @@ function bootstrap(): void {
     }
   }
 
-  function getVisibleTuple(): [number, number, number, number] {
-    const b = map.getBounds();
-    return [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()];
-  }
-
-  let streamUpdateLatencyMs = 0;
-  const streamClient = new LiveDeltaStreamClient(
-    (ev) => {
-      if (document.hidden || !navigator.onLine) return;
-      streamUpdateLatencyMs = ev.latencyMs;
-      pendingBuses = ev.buses;
-      const filters = mapFilters.getState();
-      if (layersReady) {
-        animator.ingest(ev.buses);
-        applyBusLayerFilter(map, filters);
-      }
-      const inView = streamClient.getCachedBusesInBbox(getVisibleTuple());
-      lastVisibleCount = inView.length;
-      liveCountBadge.textContent = t("buses_in_view", { n: inView.length });
-      mapFilters.updateLiveMeta(
-        ev.counts,
-        undefined,
-        inView.length,
-        ev.totalCount,
-      );
-      banners.setSourceBanner("Live delta stream", false, false);
-      banners.setStale(ev.stale, ev.ageSeconds);
-      if (trackedVehicleNo) {
-        const match = ev.buses.find((b) => b.vehicle_no === trackedVehicleNo);
-        if (match) {
-          map.easeTo({
-            center: [match.lon, match.lat],
-            padding: getTrackPadding(),
-            duration: 650,
-          });
-        }
-      }
-      const watched = getWatchedBus();
-      if (watched) void checkWatchedBusAlert();
-      else watchBanner.classList.add("hidden");
-    },
-    () => {
-      // Fallback to regular polling when SSE is unavailable (e.g. serverless Vercel)
-      startPolling();
-      void refreshLiveBuses();
-    },
-  );
+  let liveErrorBackoffMs = 0;
+  let pollingActive = false;
 
   if (launchParams.get("perf") === "1") {
     const perfBox = document.createElement("div");
@@ -1247,22 +1217,34 @@ function bootstrap(): void {
     document.body.appendChild(perfBox);
     window.setInterval(() => {
       const p = animator.getPerfMetrics();
-      const s = streamClient.getMetrics();
-      perfBox.textContent = `FPS ${p.fps} | Draw ${p.drawCalls} | Buses ${p.busesLoaded} | Cells ${s.activeCells} | ${(s.bytesPerSec / 1024).toFixed(1)} KB/s | ${streamUpdateLatencyMs}ms`;
+      perfBox.textContent = `FPS ${p.fps} | Draw ${p.drawCalls} | Buses ${p.busesLoaded}`;
     }, 500);
   }
 
+  function scheduleNextPoll(): void {
+    if (!pollingActive || document.hidden) return;
+    if (pollTimer !== null) {
+      window.clearTimeout(pollTimer);
+      pollTimer = null;
+    }
+    const waitMs = Math.max(getEffectivePollIntervalMs(), liveErrorBackoffMs);
+    pollTimer = window.setTimeout(async () => {
+      pollTimer = null;
+      await refreshLiveBuses();
+      scheduleNextPoll();
+    }, waitMs);
+  }
+
   function startPolling(): void {
-    if (pollTimer !== null) return;
-    pollTimer = window.setInterval(() => {
-      void refreshLiveBuses();
-    }, APP_CONFIG.pollIntervalMs);
+    if (pollingActive) return;
+    pollingActive = true;
+    scheduleNextPoll();
   }
 
   function stopPolling(): void {
-    streamClient.close();
+    pollingActive = false;
     if (pollTimer !== null) {
-      window.clearInterval(pollTimer);
+      window.clearTimeout(pollTimer);
       pollTimer = null;
     }
     if (liveAbort) {
@@ -1273,23 +1255,7 @@ function bootstrap(): void {
 
   function syncViewportFeed(): void {
     if (document.hidden || !navigator.onLine) return;
-    const ctr = map.getCenter();
-    const flt = mapFilters.getState();
-    const bboxTuple = getVisibleTuple();
-    if (streamClient.isSupportedAndActive()) {
-      const cached = streamClient.getCachedBusesInBbox(bboxTuple);
-      if (cached.length > 0 && layersReady) {
-        liveCountBadge.textContent = t("buses_in_view", { n: cached.length });
-        mapFilters.updateLiveMeta(undefined, undefined, cached.length, Math.max(cached.length, lastVisibleCount));
-      }
-      streamClient.updateViewport(
-        bboxTuple,
-        [ctr.lng, ctr.lat],
-        !flt.inServiceOnly,
-      );
-    } else {
-      void refreshLiveBuses();
-    }
+    void refreshLiveBuses();
   }
 
   document.addEventListener("visibilitychange", () => {
@@ -1299,7 +1265,7 @@ function bootstrap(): void {
     } else {
       animator.setPaused(false);
       syncViewportFeed();
-      if (!streamClient.isSupportedAndActive()) startPolling();
+      startPolling();
     }
   });
 
@@ -1324,22 +1290,15 @@ function bootstrap(): void {
 
   if (!document.hidden) {
     syncViewportFeed();
-    if (!streamClient.isSupportedAndActive()) startPolling();
+    startPolling();
   }
 
   void fetchMetaConfig()
     .then((meta) => {
-      enable3dFeatureFlag = meta.enable_3d_buses;
-      max3dBuses = meta.max_3d_buses || 400;
-      if (!devParamModelSet) {
-        activeModelSet =
-          isLocalHost && meta.model_set === "private" ? "private" : activeModelSet === "private" && isLocalHost ? "private" : "original";
-        if (activeModelSet === "original") {
-          modelManifestUrl = meta.model_manifest_url || "/assets/models-original/models.json";
-        }
-      }
+      enable3dFeatureFlag = APP_CONFIG.enableReclaimModels && meta.enable_3d_buses;
+      max3dBuses = meta.max_3d_buses || 150;
+      modelManifestUrl = meta.model_manifest_url || "/assets/models/models.json";
       dracoDecoderPath = meta.draco_decoder_path || "/assets/draco/";
-      syncPrivateBadge();
     })
     .catch(() => {
       // Keep safe defaults
@@ -1358,13 +1317,13 @@ function bootstrap(): void {
     .then((ver) => {
       if (!ver.db_available) {
         banners.setVersionWarning(
-          "Static schedule database is not attached on this host — live buses work via fallback; search/planner require backend DB."
+          "Journey planning and fares are temporarily unavailable"
         );
       } else if (ver.db_build_hash) {
         const stored = sessionStorage.getItem("bmtc_db_hash");
         if (stored && stored !== ver.db_build_hash) {
           banners.setVersionWarning(
-            "Timetable data updated on server — reload to sync cached stops."
+            "Timetable data updated — reload to refresh cached stops."
           );
         } else {
           banners.setVersionWarning(null);

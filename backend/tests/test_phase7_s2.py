@@ -1,7 +1,4 @@
 import asyncio
-import gzip
-import json
-import time
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -13,27 +10,20 @@ from backend.main import app
 from backend.models import BusTypeClassifier
 
 
-def test_compact_city_snapshot_under_100kb_gzipped():
+def test_live_cdn_cache_headers_and_gzip():
     client = TestClient(app)
-    r = client.get("/api/live/compact", headers={"Accept-Encoding": "gzip"})
+    r = client.get("/api/live?bbox=77.55,12.95,77.62,13.00", headers={"Accept-Encoding": "gzip"})
     assert r.status_code == 200
-    raw = r.content
-    gz_size = len(gzip.compress(json.dumps(r.json(), separators=(",", ":")).encode("utf-8"), compresslevel=6))
-    assert gz_size < 102400, f"Compact city payload too large: {gz_size} B"
-    assert r.json()["v"] == 2
+    cc = r.headers.get("cache-control", "")
+    assert "s-maxage=10" in cc
+    assert "stale-while-revalidate=30" in cc
+    assert "stale-if-error=300" in cc
 
 
-def test_grid_delta_computes_minimal_changes():
-    client = TestClient(app)
-    c1 = client.get("/api/live/compact?cells=3880:648,3879:648")
-    assert c1.status_code == 200
-    assert "rows" in c1.json()
-
-
-def test_poller_etag_304_and_429_backoff():
+def test_poller_etag_304_and_429_backoff(tmp_path: Path):
     cfg = load_settings()
-    db = DatabaseStore(cfg.db_path)
     clf = BusTypeClassifier(cfg.bus_types_path)
+    db = DatabaseStore(tmp_path / "missing.db")
 
     class MockResp:
         def __init__(self, code, data=None, headers=None):
@@ -53,7 +43,7 @@ def test_poller_etag_304_and_429_backoff():
         info_url="http://mock/i",
         trip_updates_url="",
         vehicle_positions_url="",
-        snapshot_path=Path("data/test_s2_snap.json"),
+        snapshot_path=tmp_path / "test_s2_snap.json",
         classifier=clf,
         db_store=db,
         poll_interval_seconds=5.0,

@@ -8,11 +8,11 @@
   "functions": {
     "api/live_proxy.py": {
       "maxDuration": 10,
-      "excludeFiles": "{gtfs,data,logs,frontend,dist,backend,docs,.venv,shared/bus_types.json}/**"
+      "excludeFiles": "{gtfs,data,logs,frontend,dist,backend,docs,tools,scripts,api/_data,.venv,shared/bus_types.json}/**"
     },
     "api/index.py": {
-      "maxDuration": 15,
-      "excludeFiles": "{gtfs,data,logs,frontend,dist,backend/tests,docs/samples,.venv}/**"
+      "maxDuration": 30,
+      "excludeFiles": "{gtfs,data,logs,frontend,dist,backend/tests,docs/samples,tools,scripts,.venv}/**"
     }
   },
   "rewrites": [
@@ -20,7 +20,7 @@
     { "source": "/api/(.*)", "destination": "/api/index.py" },
     { "source": "/api", "destination": "/api/index.py" },
     {
-      "source": "/((?!api/|assets/|sw\\.js|manifest\\.webmanifest|icon-192\\.svg).*)",
+      "source": "/((?!api/|assets/|data/|sw\\.js|manifest\\.webmanifest|icon-192\\.svg|icon-512\\.svg).*)",
       "destination": "/index.html"
     }
   ],
@@ -51,15 +51,41 @@
       ]
     },
     {
+      "source": "/api/live",
+      "headers": [
+        { "key": "Cache-Control", "value": "public, max-age=0, s-maxage=10, stale-while-revalidate=30, stale-if-error=300" }
+      ]
+    },
+    {
       "source": "/api/live-proxy",
       "headers": [
-        { "key": "Cache-Control", "value": "public, max-age=5, s-maxage=5, stale-while-revalidate=15, stale-if-error=300" }
+        { "key": "Cache-Control", "value": "public, max-age=0, s-maxage=10, stale-while-revalidate=30, stale-if-error=300" }
       ]
     },
     {
       "source": "/sw.js",
       "headers": [
         { "key": "Cache-Control", "value": "no-cache, no-store, must-revalidate" }
+      ]
+    },
+    {
+      "source": "/data/(.*)",
+      "headers": [
+        { "key": "Cache-Control", "value": "public, max-age=86400, s-maxage=604800, stale-while-revalidate=86400" }
+      ]
+    },
+    {
+      "source": "/assets/(.*)\\.wasm",
+      "headers": [
+        { "key": "Content-Type", "value": "application/wasm" },
+        { "key": "Cache-Control", "value": "public, max-age=31536000, immutable" }
+      ]
+    },
+    {
+      "source": "/assets/(.*)\\.glb",
+      "headers": [
+        { "key": "Content-Type", "value": "model/gltf-binary" },
+        { "key": "Cache-Control", "value": "public, max-age=31536000, immutable" }
       ]
     },
     {

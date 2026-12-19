@@ -89,7 +89,7 @@ class Bus(BaseModel):
     source: str = "reclaim_primary"
     destination: str = "Not available"
     destination_kn: str | None = None
-    model_id: str = "city-ordinary"
+    model_id: str = "sarige-bs6"
     model_verified: bool = False
     model_evidence: str = "service_default"
 
@@ -376,6 +376,9 @@ def _evaluate_rule_against_csv(
     for reg, seen in csv_rows:
         if "not identified" in seen.lower() or not seen.strip():
             continue
+        # CSV lacks an AC column; don't let non-AC tata-ev sightings veto an AC-only code rule
+        if rule.get("ac") is True and evidence == "code" and seen.strip() == "tata-ev":
+            continue
         if not pat.match(reg):
             continue
         num = _extract_ka_number(reg)
@@ -394,14 +397,16 @@ def _evaluate_rule_against_csv(
 class BusModelResolver:
     """Deterministic BusType + evidence-gated fleet_series -> 3D model_id mapper."""
 
+    ELECTRIC_MODELS = frozenset({"tata-ev", "astra-switch", "vayuvajra-ev"})
+
     def __init__(
         self,
         config_path: Path | None = None,
-        model_set: str = "original",
+        model_set: str | None = None,
         fleet_series_path: Path | None = None,
         ground_truth_csv_path: Path | None = None,
     ) -> None:
-        self.model_set = "private" if str(model_set).strip().lower() == "private" else "original"
+        del model_set  # Single unified Re:Claim 6-model set
         root_shared = config_path.parent if config_path is not None else Path(__file__).resolve().parents[1] / "shared"
         if fleet_series_path is None:
             fleet_series_path = root_shared / "fleet_series.json"
@@ -409,42 +414,24 @@ class BusModelResolver:
             ground_truth_csv_path = root_shared.parent / "docs" / "model-ground-truth.csv"
 
         if config_path is None or not config_path.exists():
-            self.default_model = "ordinary-bs4" if self.model_set == "private" else "city-ordinary"
-            self.by_bus_type: dict[str, str] = (
-                {
-                    "ordinary": "ordinary-bs4",
-                    "old_non_lowfloor": "ordinary-bs4",
-                    "low_floor": "sarige-bs6",
-                    "feeder": "ordinary-bs4",
-                    "vajra": "vajra-volvo",
-                    "ac_volvo": "vajra-volvo",
-                    "vayu_vajra": "vayuvajra-ev",
-                    "electric": "tata-ev",
-                    "unknown": "ordinary-bs4",
-                }
-                if self.model_set == "private"
-                else {
-                    "ordinary": "city-ordinary",
-                    "old_non_lowfloor": "city-ordinary",
-                    "low_floor": "city-lowfloor",
-                    "feeder": "city-lowfloor",
-                    "vajra": "ac-coach",
-                    "ac_volvo": "ac-coach",
-                    "vayu_vajra": "airport-ev",
-                    "electric": "ev-12m",
-                    "unknown": "city-ordinary",
-                }
-            )
+            self.default_model = "sarige-bs6"
+            self.by_bus_type: dict[str, str] = {
+                "ordinary": "sarige-bs6",
+                "old_non_lowfloor": "sarige-bs6",
+                "low_floor": "sarige-bs6",
+                "feeder": "sarige-bs6",
+                "vajra": "vajra-volvo",
+                "ac_volvo": "vajra-volvo",
+                "vayu_vajra": "vayuvajra-ev",
+                "electric": "tata-ev",
+                "unknown": "sarige-bs6",
+            }
         else:
             with open(config_path, "r", encoding="utf-8") as f:
                 cfg = json.load(f)
-            sets = cfg.get("sets") or {}
-            set_cfg = sets.get(self.model_set) or cfg
-            self.default_model = str(
-                set_cfg.get("default_model") or cfg.get("default_model") or "city-ordinary"
-            )
+            self.default_model = str(cfg.get("default_model") or "sarige-bs6")
             self.by_bus_type = {
-                str(k): str(v) for k, v in (set_cfg.get("by_bus_type") or cfg.get("by_bus_type") or {}).items()
+                str(k): str(v) for k, v in (cfg.get("by_bus_type") or {}).items()
             }
 
         csv_rows: list[tuple[str, str]] = []
@@ -495,11 +482,13 @@ class BusModelResolver:
                     continue
                 if rule.get("max_number") is not None and (num is None or num > int(rule["max_number"])):
                     continue
-                chosen = str(rule["model"] if self.model_set == "private" else rule.get("model_original", self.default_model))
+                chosen = str(rule["model"])
                 return chosen, True, str(rule.get("evidence") or "code")
 
-        if bus_type == BusType.UNKNOWN:
-            return self.by_bus_type.get("unknown", self.default_model), False, "service_default"
+        if bus_type == BusType.VAYU_VAJRA:
+            return self.by_bus_type.get("vayu_vajra", "vayuvajra-ev"), False, "service_default"
+        if ac:
+            return self.by_bus_type.get("vajra", "vajra-volvo"), False, "service_default"
 
         return self.by_bus_type.get(bus_type.value, self.default_model), False, "service_default"
 
@@ -527,6 +516,9 @@ _B_INTERNAL_RE = re.compile(r"^B\d+$")
 _VARIANT_RE = re.compile(r"^(.+?)~(\d+)$")
 
 
+_BASE62_ID_RE = re.compile(r"^[A-Za-z0-9]{8}$")
+
+
 def looks_like_raw_id(val: str | None) -> bool:
     """Return True when a user-facing label looks like an unmapped raw feed/GTFS ID."""
     if not val:
@@ -536,7 +528,16 @@ def looks_like_raw_id(val: str | None) -> bool:
         return False
     if s.startswith("c:") or s.startswith("BMTC:"):
         return True
-    return bool(_RAW_ID_RE.match(s))
+    if _RAW_ID_RE.match(s):
+        return True
+    if _BASE62_ID_RE.match(s):
+        has_u = any(ch.isupper() for ch in s)
+        has_l = any(ch.islower() for ch in s)
+        has_d = any(ch.isdigit() for ch in s)
+        trans = sum(1 for i in range(1, len(s)) if s[i - 1].islower() and s[i].isupper())
+        if (has_u and has_l and has_d) or (has_u and has_l and trans >= 1 and sum(1 for ch in s if ch.isupper()) >= 2):
+            return True
+    return False
 
 
 def sanitize_stop_name(name: str | None) -> str:

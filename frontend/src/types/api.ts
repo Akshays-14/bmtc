@@ -94,6 +94,7 @@ export interface LiveResponse {
   filter_counts?: Record<string, number>;
   depots?: string[];
   stale: boolean;
+  paused?: boolean;
   age_seconds: number | null;
   updated_at: string | null;
   credit: string;
@@ -134,6 +135,7 @@ export interface BusDetailResponse {
   also_on_route_count?: number;
   workings_on_service?: BusWorkingItem[];
   stale: boolean;
+  paused?: boolean;
   age_seconds: number | null;
 }
 
@@ -158,6 +160,7 @@ export interface StopArrivalsResponse {
   routes: RouteSearchItem[];
   arrivals: StopArrivalItem[];
   stale: boolean;
+  paused?: boolean;
   age_seconds: number | null;
 }
 
@@ -181,6 +184,7 @@ export interface RouteLiveResponse {
   buses: Bus[];
   count: number;
   stale: boolean;
+  paused?: boolean;
   age_seconds: number | null;
   bunching_pairs?: Array<{
     direction_id: number | null;
@@ -211,6 +215,7 @@ export interface NearbyStopItem extends StopSearchItem {
 export interface NearbyResponse {
   stops: NearbyStopItem[];
   stale: boolean;
+  paused?: boolean;
   age_seconds: number | null;
 }
 
@@ -395,9 +400,7 @@ export interface MetaConfigResponse {
   enable_3d_buses: boolean;
   max_3d_buses: number;
   poll_interval_seconds: number;
-  model_set?: "original" | "private";
   model_manifest_url: string;
-  fallback_manifest_url?: string;
   draco_decoder_path: string;
 }
 

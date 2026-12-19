@@ -1,48 +1,17 @@
 {
-  "version": "3",
-  "default_set": "original",
-  "sets": {
-    "original": {
-      "default_model": "city-ordinary",
-      "by_bus_type": {
-        "ordinary": "city-ordinary",
-        "old_non_lowfloor": "city-ordinary",
-        "low_floor": "city-lowfloor",
-        "feeder": "city-lowfloor",
-        "vajra": "ac-coach",
-        "ac_volvo": "ac-coach",
-        "vayu_vajra": "airport-ev",
-        "electric": "ev-12m",
-        "unknown": "city-ordinary"
-      },
-      "optional_unused_models": ["ev-9m"]
-    },
-    "private": {
-      "default_model": "ordinary-bs4",
-      "by_bus_type": {
-        "ordinary": "ordinary-bs4",
-        "old_non_lowfloor": "ordinary-bs4",
-        "low_floor": "sarige-bs6",
-        "feeder": "ordinary-bs4",
-        "vajra": "vajra-volvo",
-        "ac_volvo": "vajra-volvo",
-        "vayu_vajra": "vayuvajra-ev",
-        "electric": "tata-ev",
-        "unknown": "ordinary-bs4"
-      }
-    }
-  },
-  "default_model": "city-ordinary",
+  "version": "4",
+  "default_model": "sarige-bs6",
   "by_bus_type": {
-    "ordinary": "city-ordinary",
-    "old_non_lowfloor": "city-ordinary",
-    "low_floor": "city-lowfloor",
-    "feeder": "city-lowfloor",
-    "vajra": "ac-coach",
-    "ac_volvo": "ac-coach",
-    "vayu_vajra": "airport-ev",
-    "electric": "ev-12m",
-    "unknown": "city-ordinary"
+    "ordinary": "sarige-bs6",
+    "old_non_lowfloor": "sarige-bs6",
+    "low_floor": "sarige-bs6",
+    "feeder": "sarige-bs6",
+    "vajra": "vajra-volvo",
+    "ac_volvo": "vajra-volvo",
+    "vayu_vajra": "vayuvajra-ev",
+    "electric": "tata-ev",
+    "unknown": "sarige-bs6"
   },
-  "notes": "Single deterministic service-family defaults (no hash pools). Fleet series overrides only when backed by verified code or >=90% ground-truth CSV rules in shared/fleet_series.json."
+  "electric_models": ["tata-ev", "astra-switch", "vayuvajra-ev"],
+  "notes": "Single Re:Claim 6-model mapping. Fallback: AC -> vajra-volvo, non-AC/unparsable -> sarige-bs6. Fleet series overrides live in shared/fleet_series.json."
 }

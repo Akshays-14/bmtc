@@ -17,7 +17,6 @@ def test_shared_classifier_fixtures_match_python():
     clf = BusTypeClassifier(cfg.bus_types_path)
     resolver = BusModelResolver(
         cfg.bus_models_path,
-        model_set="private",
         fleet_series_path=ROOT / "shared" / "fleet_series.json",
         ground_truth_csv_path=ROOT / "docs" / "model-ground-truth.csv",
     )
@@ -37,23 +36,39 @@ def test_shared_classifier_fixtures_match_python():
         model_id, verified, _ = resolver.resolve_with_evidence(
             res["bus_type"], fx.get("info"), fx.get("flags", ""), fx["registration"]
         )
-        assert model_id == exp["model_private"], fx["name"]
+        assert model_id == exp["model"], fx["name"]
         assert verified == exp["model_verified"], fx["name"]
 
 
-def test_no_hash_split_default_ordinary_model():
+def test_reclaim_registration_series_rules_and_4699_4700_boundary():
     cfg = load_settings()
     resolver = BusModelResolver(
         cfg.bus_models_path,
-        model_set="private",
         fleet_series_path=ROOT / "shared" / "fleet_series.json",
         ground_truth_csv_path=ROOT / "docs" / "model-ground-truth.csv",
     )
 
+    assert resolver.resolve(BusType.ORDINARY, {}, "hb", "KA01AU0001") == "vayuvajra-ev"
+    assert resolver.resolve(BusType.ORDINARY, {}, "hb", "KA01AR3914") == "vayuvajra-ev"
+    assert resolver.resolve(BusType.ORDINARY, {}, "hb", "KA01AQ9974") == "vayuvajra-ev"
+    assert resolver.resolve(BusType.VAJRA, {"ac": True}, "a", "KA51AK0583") == "vayuvajra-ev"
+    assert resolver.resolve(BusType.ORDINARY, {}, "hb", "KA51AH1234") == "astra-switch"
+    assert resolver.resolve(BusType.ORDINARY, {}, "hb", "KA51AK0583") == "tata-ev"
+    assert resolver.resolve(BusType.ORDINARY, {}, "hb", "KA51AJ8594") == "tata-ev"
+    assert resolver.resolve(BusType.ORDINARY, {}, "hb", "KA51AL0042") == "tata-ev"
+    assert resolver.resolve(BusType.ORDINARY, {"ac": True}, "a", "KA42F9999") == "vajra-volvo"
+    assert resolver.resolve(BusType.ORDINARY, {}, "hb", "KA53F0100") == "sarige-bs6"
+    assert resolver.resolve(BusType.ORDINARY, {}, "hb", "KA57F4700") == "sarige-bs6"
+    assert resolver.resolve(BusType.ORDINARY, {}, "hb", "KA57F4699") == "ordinary-bs4"
+    assert resolver.resolve(BusType.ORDINARY, {}, "hb", "KA01F1234") == "ordinary-bs4"
+
     m1, v1, _ = resolver.resolve_with_evidence(BusType.ORDINARY, {}, "hb", "KA42F1001")
     m2, v2, _ = resolver.resolve_with_evidence(BusType.ORDINARY, {}, "hb", "KA42F1002")
-    assert m1 == "ordinary-bs4" and m2 == "ordinary-bs4"
+    assert m1 == "sarige-bs6" and m2 == "sarige-bs6"
     assert v1 is False and v2 is False
+
+    assert resolver.resolve(BusType.ORDINARY, {"ac": True}, "a", "UNKNOWN") == "vajra-volvo"
+    assert resolver.resolve(BusType.ORDINARY, {}, "", "UNKNOWN") == "sarige-bs6"
 
 
 def test_bus_detail_also_on_route_and_workings_no_raw_ids():
@@ -74,3 +89,6 @@ def test_bus_detail_also_on_route_and_workings_no_raw_ids():
     assert "workings_on_service" in data and isinstance(data["workings_on_service"], list)
     for w in data["workings_on_service"]:
         assert not looks_like_raw_id(w["variant_name"]), w
+    assert looks_like_raw_id("LChTjTRr") is True
+    assert looks_like_raw_id("BMTC:2a862777137d") is True
+    assert looks_like_raw_id("Kyalasanahalli") is False

@@ -130,8 +130,16 @@ async function fetchJson<T>(
   }
 }
 
-export function fetchStopsGeoJSON(signal?: AbortSignal): Promise<StopsGeoJSON> {
-  return fetchJson<StopsGeoJSON>("/api/stops", { signal, timeoutMs: 15000 });
+export async function fetchStopsGeoJSON(signal?: AbortSignal): Promise<StopsGeoJSON> {
+  try {
+    return await fetchJson<StopsGeoJSON>("/data/stops.geojson", {
+      signal,
+      timeoutMs: 15000,
+    });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "AbortError") throw err;
+    return fetchJson<StopsGeoJSON>("/api/stops", { signal, timeoutMs: 15000 });
+  }
 }
 
 export function searchStopsAndRoutes(
@@ -358,6 +366,31 @@ export function fetchVersionInfo(
     signal,
     timeoutMs: 6000,
   });
+}
+
+export interface HealthStatusResponse {
+  db: string;
+  build_hash?: string;
+  env?: string;
+  serverless?: boolean;
+  live_count?: number;
+  live_age_seconds?: number | null;
+  live_stale?: boolean;
+  live_source?: string;
+  poller_last_error?: string | null;
+}
+
+export function fetchHealthStatus(
+  signal?: AbortSignal
+): Promise<HealthStatusResponse> {
+  return fetchJson<HealthStatusResponse>("/api/health", {
+    signal,
+    timeoutMs: 6000,
+  });
+}
+
+export function getLiveChainTier(): string {
+  return liveChain.getActiveTier();
 }
 
 export interface LiveFilterParams {

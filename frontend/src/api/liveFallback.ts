@@ -21,6 +21,7 @@ export interface SnapshotStore {
 
 const RAW_ID_RE =
   /^(?:[A-Za-z][A-Za-z0-9_-]*:[0-9a-fA-F]{6,}(?:~\d+)?|[0-9a-fA-F]{10,}|BMTC-API:.*|B\d{3,}|[a-z]{2,}[A-Za-z0-9]{6,}:[A-Za-z0-9_-]+)$/;
+const BASE62_ID_RE = /^[A-Za-z0-9]{8}$/;
 const B_INTERNAL_RE = /^B\d+$/;
 
 export function looksLikeRawId(val: string | null | undefined): boolean {
@@ -28,48 +29,107 @@ export function looksLikeRawId(val: string | null | undefined): boolean {
   const s = val.trim();
   if (!s) return false;
   if (s.startsWith("c:") || s.startsWith("BMTC:")) return true;
-  return RAW_ID_RE.test(s);
+  if (RAW_ID_RE.test(s)) return true;
+  if (BASE62_ID_RE.test(s)) {
+    const hasU = /[A-Z]/.test(s);
+    const hasL = /[a-z]/.test(s);
+    const hasD = /\d/.test(s);
+    const trans = (s.match(/[a-z][A-Z]/g) ?? []).length;
+    const upperCnt = (s.match(/[A-Z]/g) ?? []).length;
+    if ((hasU && hasL && hasD) || (hasU && hasL && trans >= 1 && upperCnt >= 2)) {
+      return true;
+    }
+  }
+  return false;
 }
+
+export type RouteLookupEntry = string[];
+export type RouteLookupMap = Record<string, RouteLookupEntry>;
+export type StopLookupMap = Record<string, [string, string?]>;
 
 export function resolveClientRouteKey(
   rawRouteKey: string | null | undefined,
-  routeLookup: Record<string, [string, string]> | null,
+  routeLookup: RouteLookupMap | null,
   busType: BusType,
-): { routeNo: string; routeLongName: string | null } {
+): {
+  routeNo: string;
+  routeLongName: string | null;
+  destination: string;
+  destinationKn: string | null;
+} {
   const rk = (rawRouteKey || "").trim();
-  if (!rk) return { routeNo: "Route not in timetable", routeLongName: null };
-  const base = rk.split("~", 1)[0].trim();
+  if (!rk) {
+    return {
+      routeNo: "Route not in timetable",
+      routeLongName: null,
+      destination: "Not available",
+      destinationKn: null,
+    };
+  }
+  const tildeIdx = rk.indexOf("~");
+  const base = (tildeIdx >= 0 ? rk.slice(0, tildeIdx) : rk).trim();
+  const variant = tildeIdx >= 0 ? rk.slice(tildeIdx + 1).trim() : "";
+
   if (base.startsWith("c:")) {
     const clean = base.slice(2).trim();
     return {
       routeNo: clean && !looksLikeRawId(clean) ? clean : "Route not in timetable",
       routeLongName: null,
+      destination: "Not available",
+      destinationKn: null,
     };
   }
   if (B_INTERNAL_RE.test(base)) {
     if (busType === "feeder") {
-      return { routeNo: "Feeder run", routeLongName: "Metro Feeder / Local shuttle" };
+      return { routeNo: "Feeder run", routeLongName: "Metro Feeder / Local shuttle", destination: "Not available", destinationKn: null };
     }
     if (busType === "vajra" || busType === "ac_volvo") {
-      return { routeNo: "AC service", routeLongName: "Special / Depot AC run" };
+      return { routeNo: "AC service", routeLongName: "Special / Depot AC run", destination: "Not available", destinationKn: null };
     }
     if (busType === "vayu_vajra") {
-      return { routeNo: "Airport service", routeLongName: "Special / Airport run" };
+      return { routeNo: "Airport service", routeLongName: "Special / Airport run", destination: "Not available", destinationKn: null };
     }
-    return { routeNo: "Depot / Special run", routeLongName: "Not in public timetable" };
+    return { routeNo: "Depot / Special run", routeLongName: "Not in public timetable", destination: "Not available", destinationKn: null };
   }
   if (routeLookup && base in routeLookup) {
     const pair = routeLookup[base];
     const short = (pair?.[0] || "").trim();
     const lng = (pair?.[1] || "").trim();
+    const t0En = (pair?.[3] || "").trim();
+    const t0Kn = (pair?.[4] || "").trim();
+    const t1En = (pair?.[5] || "").trim();
+    const t1Kn = (pair?.[6] || "").trim();
+    let dest = variant === "1" ? t1En || t0En : t0En || t1En;
+    let destKn = variant === "1" ? t1Kn || t0Kn : t0Kn || t1Kn;
+    if (!dest && lng) {
+      const parts = lng.split(/\s*(?:⇔|<->|->)\s*/);
+      if (parts.length >= 2) {
+        dest = (variant === "1" ? parts[0] : parts[parts.length - 1]).trim();
+      }
+    }
     if (short && !looksLikeRawId(short)) {
-      return { routeNo: short, routeLongName: lng || null };
+      return {
+        routeNo: short,
+        routeLongName: lng || null,
+        destination: dest && !looksLikeRawId(dest) ? dest : "Not available",
+        destinationKn: destKn && !looksLikeRawId(destKn) ? destKn : null,
+      };
     }
   }
   if (!looksLikeRawId(base)) {
-    return { routeNo: base, routeLongName: null };
+    return {
+      routeNo: base,
+      routeLongName: null,
+      destination: "Not available",
+      destinationKn: null,
+    };
   }
-  return { routeNo: "Route not in timetable", routeLongName: null };
+  return {
+    routeNo: "Route not in timetable",
+    routeLongName: null,
+    destination: "Not available",
+    destinationKn: null,
+  };
 }
 
 class IndexedDbSnapshotStore implements SnapshotStore {
@@ -149,6 +209,7 @@ export interface LiveChainOptions {
   directPositionsUrl?: string;
   directInfoUrl?: string;
   routesLookupUrl?: string;
+  stopsLookupUrl?: string;
 }
 
 export function classifyClientBusType(serviceStr: string | undefined | null): {
@@ -185,6 +246,7 @@ export class LiveReliabilityChain {
   private readonly directPositionsUrl: string;
   private readonly directInfoUrl: string;
   private readonly routesLookupUrl: string;
+  private readonly stopsLookupUrl: string;
 
   private activeTier: LiveSourceTier = "backend_api";
   private tierFailures: Record<LiveSourceTier, number> = {
@@ -199,7 +261,8 @@ export class LiveReliabilityChain {
     browser_direct: 0,
     indexeddb_cache: 0,
   };
-  private routeLookupCache: Record<string, [string, string]> | null = null;
+  private routeLookupCache: RouteLookupMap | null = null;
+  private stopLookupCache: StopLookupMap | null = null;
   private cachedDirectRaw: {
     fetchedAtMs: number;
     buses: Bus[];
@@ -217,7 +280,8 @@ export class LiveReliabilityChain {
       opts.directPositionsUrl ?? "https://maps.reclaim.city/bengaluru/rt/vehicle_positions.json";
     this.directInfoUrl =
       opts.directInfoUrl ?? "https://maps.reclaim.city/bengaluru/rt/vehicles_info.json";
-    this.routesLookupUrl = opts.routesLookupUrl ?? "/assets/routes-lookup.json";
+    this.routesLookupUrl = opts.routesLookupUrl ?? "/data/routes_lookup.json";
+    this.stopsLookupUrl = opts.stopsLookupUrl ?? "/data/stops_lookup.json";
   }
 
   getActiveTier(): LiveSourceTier {
@@ -244,7 +308,7 @@ export class LiveReliabilityChain {
     return this.nowMsFn() < (this.tierCooldownUntilMs[tier] || 0);
   }
 
-  private async ensureRouteLookup(signal?: AbortSignal): Promise<Record<string, [string, string]> | null> {
+  private async ensureRouteLookup(signal?: AbortSignal): Promise<RouteLookupMap | null> {
     if (this.routeLookupCache) return this.routeLookupCache;
     try {
       const resp = await this.fetchFn(this.routesLookupUrl, {
@@ -252,13 +316,54 @@ export class LiveReliabilityChain {
         headers: { Accept: "application/json" },
       });
       if (resp.ok) {
-        this.routeLookupCache = (await resp.json()) as Record<string, [string, string]>;
+        this.routeLookupCache = (await resp.json()) as RouteLookupMap;
         return this.routeLookupCache;
       }
     } catch {
       // Optional enrichment asset
     }
     return null;
+  }
+
+  private async ensureStopLookup(signal?: AbortSignal): Promise<StopLookupMap | null> {
+    if (this.stopLookupCache) return this.stopLookupCache;
+    try {
+      const resp = await this.fetchFn(this.stopsLookupUrl, {
+        signal,
+        headers: { Accept: "application/json" },
+      });
+      if (resp.ok) {
+        this.stopLookupCache = (await resp.json()) as StopLookupMap;
+        return this.stopLookupCache;
+      }
+    } catch {
+      // Optional enrichment asset
+    }
+    return null;
+  }
+
+  private sanitizeBuses(
+    buses: Bus[],
+    routeLookup: RouteLookupMap | null,
+    stopLookup: StopLookupMap | null
+  ): void {
+    for (const b of buses) {
+      if (b.route_no && looksLikeRawId(b.route_no)) {
+        const res = resolveClientRouteKey(b.route_no, routeLookup, b.bus_type);
+        b.route_no = res.routeNo;
+        if (!b.route_long_name && res.routeLongName) b.route_long_name = res.routeLongName;
+      }
+      if (b.destination && looksLikeRawId(b.destination)) {
+        const sid = b.destination.trim();
+        const hit = stopLookup?.[sid];
+        if (hit && hit[0] && !looksLikeRawId(hit[0])) {
+          b.destination = hit[0];
+          if (!b.destination_kn && hit[1]) b.destination_kn = hit[1];
+        } else {
+          b.destination = "Not available";
+        }
+      }
+    }
   }
 
   private async fetchDirectReclaim(
@@ -273,6 +378,7 @@ export class LiveReliabilityChain {
         this.fetchFn(this.directInfoUrl, { signal }).catch(() => null),
         this.ensureRouteLookup(signal),
       ]);
+      void this.ensureStopLookup(signal);
       if (!posResp.ok) {
         throw new Error(`Direct feed HTTP ${posResp.status}`);
       }
@@ -317,7 +423,7 @@ export class LiveReliabilityChain {
         if (!vehNo) continue;
         const info = infoMap[vehNo];
         const { busType, tags } = classifyClientBusType(info?.service);
-        const { routeNo, routeLongName } = resolveClientRouteKey(
+        const { routeNo, routeLongName, destination, destinationKn } = resolveClientRouteKey(
           vw.trip?.routeId,
           lookup,
           busType
@@ -346,7 +452,8 @@ export class LiveReliabilityChain {
           bus_type: busType,
           tags,
           in_service: true,
-          destination: "Not available",
+          destination,
+          destination_kn: destinationKn,
           source: "browser_direct",
         });
       }
@@ -412,6 +519,9 @@ export class LiveReliabilityChain {
     if (!Array.isArray(data.buses)) {
       throw new Error(`${tier} invalid JSON shape`);
     }
+    if (data.paused) {
+      return data;
+    }
     if (data.count === 0 && data.total_count === 0 && data.stale) {
       throw new Error(`${tier} empty stale snapshot`);
     }
@@ -420,6 +530,7 @@ export class LiveReliabilityChain {
     for (const b of data.buses) {
       if (!b.source) b.source = srcLabel;
     }
+    this.sanitizeBuses(data.buses, this.routeLookupCache, this.stopLookupCache);
     return data;
   }
 
@@ -438,6 +549,15 @@ export class LiveReliabilityChain {
     if (!this.isCoolingDown("backend_api")) {
       try {
         const res = await this.tryEndpoint(backendUrl, "backend_api", signal);
+        if (res.paused) {
+          this.activeTier = "backend_api";
+          return {
+            response: res,
+            activeTier: "backend_api",
+            backendDown: false,
+            sourceLabel: "Live tracking is paused",
+          };
+        }
         this.recordSuccess("backend_api");
         void this.snapshotStore.saveLatest(this.nowMsFn(), res);
         return {
@@ -496,6 +616,7 @@ export class LiveReliabilityChain {
       const subset = cached.response.buses
         .filter((b) => b.lon >= minLon && b.lon <= maxLon && b.lat >= minLat && b.lat <= maxLat)
         .map((b) => ({ ...b, source: "indexeddb_cache", stale_fix: true }));
+      this.sanitizeBuses(subset, this.routeLookupCache, this.stopLookupCache);
       this.activeTier = "indexeddb_cache";
       return {
         response: {

@@ -17,6 +17,8 @@ import {
 } from "../src/map/bus3dUtils.ts";
 import { classifyBusRecord } from "../src/types/bus.ts";
 import { buildPlanBoardableMap, evaluateFocusBus, evaluatePlanDelayAndRerank } from "../src/map/focusFilter.ts";
+import { buildBasemapTextField, isSwitchableBasemapLabelLayer } from "../src/map/mapLanguage.ts";
+import { getEnable3dBuses, getTheme, setEnable3dBuses, setTheme } from "../src/state/storage.ts";
 
 test("shortest-arc bearing smoothing wraps cleanly across north (350 <-> 10)", () => {
   assert.equal(shortestAngleDeltaDeg(350, 10), 20);
@@ -25,29 +27,38 @@ test("shortest-arc bearing smoothing wraps cleanly across north (350 <-> 10)", (
   assert.equal(smoothBearingDeg(10, 350, 0.5), 0);
 });
 
-test("model mapping supports original set and evidence-gated private models (no hash split)", () => {
-  const origAvail = new Set(["city-ordinary", "city-lowfloor", "ac-coach", "airport-ev", "ev-12m"]);
-  assert.equal(resolveModelId({ vehicle_no: "KA42F5808", bus_type: "ordinary" }, origAvail, "original"), "city-ordinary");
-  assert.equal(resolveModelId({ vehicle_no: "KA42F5808", bus_type: "vajra" }, origAvail, "original"), "ac-coach");
-  assert.equal(resolveModelId({ vehicle_no: "KA42F5808", bus_type: "vayu_vajra" }, origAvail, "original"), "airport-ev");
-  assert.equal(resolveModelId({ vehicle_no: "KA42F5808", bus_type: "low_floor" }, origAvail, "original"), "city-lowfloor");
-  assert.equal(resolveModelId({ vehicle_no: "KA42F5808", bus_type: "electric" }, origAvail, "original"), "ev-12m");
-  assert.equal(resolveModelId({ vehicle_no: "KA42F5808", bus_type: "unknown", model_id: "missing-pack" }, origAvail, "original"), "city-ordinary");
-
-  const privAvail = new Set(["ordinary-bs4", "sarige-bs6", "vajra-volvo", "vayuvajra-ev", "tata-ev", "astra-switch"]);
-  // Unverified ordinary uses one default model (ordinary-bs4), never hash-randomized
-  assert.equal(resolveModelId({ vehicle_no: "KA42F1001", bus_type: "ordinary" }, privAvail, "private"), "ordinary-bs4");
-  assert.equal(resolveModelId({ vehicle_no: "KA42F1002", bus_type: "ordinary" }, privAvail, "private"), "ordinary-bs4");
-  assert.equal(resolveModelWithEvidence({ vehicle_no: "KA42F1002", bus_type: "ordinary" }, privAvail, "private").verified, false);
-  // Verified CSV/code rules override
-  assert.equal(resolveModelId({ vehicle_no: "KA51AK0583", bus_type: "ordinary" }, privAvail, "private"), "tata-ev");
-  assert.equal(resolveModelId({ vehicle_no: "KA01AR3914", bus_type: "vayu_vajra" }, privAvail, "private"), "vayuvajra-ev");
-  assert.equal(resolveModelId({ vehicle_no: "KA01F2", bus_type: "vajra", ac: true }, privAvail, "private"), "vajra-volvo");
-  assert.equal(resolveModelId({ vehicle_no: "KA51EV01", bus_type: "electric" }, privAvail, "private"), "tata-ev");
+test("model mapping uses Re:Claim 6-model registration-series rules and 4699/4700 boundary", () => {
+  const avail = new Set(["ordinary-bs4", "sarige-bs6", "vajra-volvo", "vayuvajra-ev", "tata-ev", "astra-switch"]);
+  // KA01AU/AR/AQ and AC KA51AK -> vayuvajra-ev
+  assert.equal(resolveModelId({ vehicle_no: "KA01AU0011", bus_type: "ordinary" }, avail), "vayuvajra-ev");
+  assert.equal(resolveModelId({ vehicle_no: "KA01AR3914", bus_type: "vayu_vajra" }, avail), "vayuvajra-ev");
+  assert.equal(resolveModelId({ vehicle_no: "KA01AQ9974", bus_type: "vayu_vajra", ac: true }, avail), "vayuvajra-ev");
+  assert.equal(resolveModelId({ vehicle_no: "KA51AK0583", bus_type: "vajra", ac: true }, avail), "vayuvajra-ev");
+  // KA51AH -> astra-switch
+  assert.equal(resolveModelId({ vehicle_no: "KA51AH1234", bus_type: "ordinary" }, avail), "astra-switch");
+  // Non-AC KA51AK/AJ/AL -> tata-ev
+  assert.equal(resolveModelId({ vehicle_no: "KA51AK0583", bus_type: "ordinary", ac: false }, avail), "tata-ev");
+  assert.equal(resolveModelId({ vehicle_no: "KA51AJ8594", bus_type: "ordinary", ac: false }, avail), "tata-ev");
+  assert.equal(resolveModelId({ vehicle_no: "KA51AL0042", bus_type: "ordinary", ac: false }, avail), "tata-ev");
+  // Other AC -> vajra-volvo
+  assert.equal(resolveModelId({ vehicle_no: "KA01F2", bus_type: "vajra", ac: true }, avail), "vajra-volvo");
+  assert.equal(resolveModelId({ vehicle_no: "KA42F9999", bus_type: "ordinary", ac: true }, avail), "vajra-volvo");
+  // KA53F and KA57F >= 4700 -> sarige-bs6; 4699 and KA01F -> ordinary-bs4
+  assert.equal(resolveModelId({ vehicle_no: "KA53F0412", bus_type: "ordinary" }, avail), "sarige-bs6");
+  assert.equal(resolveModelId({ vehicle_no: "KA57F4700", bus_type: "ordinary" }, avail), "sarige-bs6");
+  assert.equal(resolveModelId({ vehicle_no: "KA57F4699", bus_type: "ordinary" }, avail), "ordinary-bs4");
+  assert.equal(resolveModelId({ vehicle_no: "KA01F1234", bus_type: "ordinary" }, avail), "ordinary-bs4");
+  // Any other non-AC registration -> sarige-bs6 (Illustrative)
+  assert.equal(resolveModelId({ vehicle_no: "KA42F1001", bus_type: "ordinary" }, avail), "sarige-bs6");
+  assert.equal(resolveModelWithEvidence({ vehicle_no: "KA42F1001", bus_type: "ordinary" }, avail).verified, false);
+  // Unparsable: AC -> vajra-volvo, else sarige-bs6
+  assert.equal(resolveModelId({ vehicle_no: "UNKNOWN", bus_type: "ordinary", ac: true }, avail), "vajra-volvo");
+  assert.equal(resolveModelId({ vehicle_no: "UNKNOWN", bus_type: "ordinary", ac: false }, avail), "sarige-bs6");
+  assert.equal(resolveModelId({ vehicle_no: "KA51EV01", bus_type: "electric" }, avail), "tata-ev");
 });
 
 test("shared classifier_fixtures parity across TS classifier + model resolver", () => {
-  const privAvail = new Set(["ordinary-bs4", "sarige-bs6", "vajra-volvo", "vayuvajra-ev", "tata-ev", "astra-switch"]);
+  const avail = new Set(["ordinary-bs4", "sarige-bs6", "vajra-volvo", "vayuvajra-ev", "tata-ev", "astra-switch"]);
   for (const fx of classifierFixtures as Array<{
     name: string;
     registration: string;
@@ -66,10 +77,9 @@ test("shared classifier_fixtures parity across TS classifier + model resolver", 
     assert.equal(c.plate_formatted, fx.expected.plate_formatted, fx.name);
     const m = resolveModelWithEvidence(
       { vehicle_no: fx.registration, bus_type: c.bus_type, ac: c.ac, raw_flags: c.raw_flags },
-      privAvail,
-      "private",
+      avail,
     );
-    assert.equal(m.modelId, fx.expected.model_private, fx.name);
+    assert.equal(m.modelId, fx.expected.model, fx.name);
     assert.equal(m.verified, fx.expected.model_verified, fx.name);
   }
 });
@@ -236,4 +246,42 @@ test("delay monitor triggers 'Better option now' and reranks when ETA slips >5 m
   const out = evaluatePlanDelayAndRerank([optSlow, optAlt], 180, 600, 300);
   assert.ok(out.betterOptionBanner && out.betterOptionBanner.includes("Better option now"));
   assert.equal(out.options[0].legs[0].route_no, "500-D");
+});
+
+test("defaults to light theme regardless of OS dark preference and 3D buses enabled", () => {
+  const store = new Map<string, string>();
+  const prevLS = (globalThis as Record<string, unknown>).localStorage;
+  const prevWin = (globalThis as Record<string, unknown>).window;
+  (globalThis as Record<string, unknown>).localStorage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => store.set(k, v),
+    removeItem: (k: string) => store.delete(k),
+  };
+  (globalThis as Record<string, unknown>).window = {
+    matchMedia: () => ({ matches: true }),
+  };
+  try {
+    assert.equal(getTheme(), "light");
+    assert.equal(getEnable3dBuses(), true);
+    setTheme("dark");
+    setEnable3dBuses(false);
+    assert.equal(getTheme(), "dark");
+    assert.equal(getEnable3dBuses(), false);
+  } finally {
+    (globalThis as Record<string, unknown>).localStorage = prevLS;
+    (globalThis as Record<string, unknown>).window = prevWin;
+  }
+});
+
+test("Kannada map label switching updates place/road/POI/water layers and preserves shields", () => {
+  const origExpr = ["case", ["has", "name:nonlatin"], ["concat", ["get", "name:latin"], "\n", ["get", "name:nonlatin"]], ["coalesce", ["get", "name_en"], ["get", "name"]]];
+  assert.equal(isSwitchableBasemapLabelLayer("label_city", "symbol", "place", origExpr), true);
+  assert.equal(isSwitchableBasemapLabelLayer("highway-name-major", "symbol", "transportation_name", origExpr), true);
+  assert.equal(isSwitchableBasemapLabelLayer("water_name_point_label", "symbol", "water_name", origExpr), true);
+  assert.equal(isSwitchableBasemapLabelLayer("poi_transit", "symbol", "poi", origExpr), true);
+  assert.equal(isSwitchableBasemapLabelLayer("highway-shield-non-us", "symbol", "transportation_name", ["to-string", ["get", "ref"]]), false);
+  assert.equal(isSwitchableBasemapLabelLayer("stops-labels", "symbol", undefined, ["get", "name"]), false);
+
+  assert.deepEqual(buildBasemapTextField("kn", origExpr), ["coalesce", ["get", "name:kn"], ["get", "name"]]);
+  assert.deepEqual(buildBasemapTextField("en", origExpr), origExpr);
 });

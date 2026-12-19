@@ -30,8 +30,13 @@ test("client route key resolution blocks raw IDs completely", () => {
     "BMTC:9d8974baddfc": ["335-E", "KBS - Kadugodi"],
   };
   assert.equal(looksLikeRawId("BMTC:9d8974baddfc"), true);
+  assert.equal(looksLikeRawId("BMTC:2a862777137d"), true);
+  assert.equal(looksLikeRawId("LChTjTRr"), true);
+  assert.equal(looksLikeRawId("7gb9KzNK"), true);
   assert.equal(looksLikeRawId("c:KIA-7A"), true);
   assert.equal(looksLikeRawId("B18205"), true);
+  assert.equal(looksLikeRawId("Kyalasanahalli"), false);
+  assert.equal(looksLikeRawId("Majestic"), false);
   assert.equal(looksLikeRawId("335-E"), false);
 
   assert.equal(resolveClientRouteKey("BMTC:9d8974baddfc~2", lookup, "ordinary").routeNo, "335-E");
@@ -67,7 +72,7 @@ test("4-tier live reliability chain falls back cleanly, never mixes sources, and
               fix_age_seconds: 2,
               stale_fix: false,
               bus_type: "ordinary",
-              model_id: "city-ordinary",
+              model_id: "sarige-bs6",
               tags: [],
               in_service: true,
               service_text: "Ordinary",
@@ -104,7 +109,7 @@ test("4-tier live reliability chain falls back cleanly, never mixes sources, and
               fix_age_seconds: 4,
               stale_fix: false,
               bus_type: "vayu_vajra",
-              model_id: "airport-ev",
+              model_id: "vayuvajra-ev",
               tags: ["ac"],
               in_service: true,
               service_text: "Vayu Vajra",
@@ -121,7 +126,7 @@ test("4-tier live reliability chain falls back cleanly, never mixes sources, and
       return jsonResp({ detail: "proxy down" }, 503);
     }
 
-    if (url.includes("/assets/routes-lookup.json")) {
+    if (url.includes("/data/routes_lookup.json")) {
       return jsonResp({ "BMTC:9d8974baddfc": ["335-E", "KBS - Kadugodi"] });
     }
     if (url.includes("vehicle_positions.json")) {
@@ -192,4 +197,26 @@ test("4-tier live reliability chain falls back cleanly, never mixes sources, and
   const r5 = await chain.fetchLiveWithFallback(bbox, qs, "https://backend.example");
   assert.equal(r5.activeTier, "backend_api");
   assert.equal(r5.backendDown, false);
+});
+
+test("resolveClientRouteKey extracts directional destination and prevents Base62 raw ID leaks", () => {
+  const richLookup = {
+    "BMTC:2a862777137d": [
+      "280-F",
+      "Hosakote Old Bus Stand ⇔ Yelahanka Old Town",
+      "ಯಲಹಂಕ ಓಲ್ಡ್ ಟೌನ್ ⇔ ಹೊಸಕೋಟೆ",
+      "Yelahanka Old Town",
+      "ಯಲಹಂಕ ಓಲ್ಡ್ ಟೌನ್",
+      "Hosakote Old Bus Stand",
+      "ಹೊಸಕೋಟೆ",
+    ],
+  };
+  const d0 = resolveClientRouteKey("BMTC:2a862777137d~0", richLookup, "ordinary");
+  assert.equal(d0.routeNo, "280-F");
+  assert.equal(d0.destination, "Yelahanka Old Town");
+  assert.equal(d0.destinationKn, "ಯಲಹಂಕ ಓಲ್ಡ್ ಟೌನ್");
+
+  const d1 = resolveClientRouteKey("BMTC:2a862777137d~1", richLookup, "ordinary");
+  assert.equal(d1.routeNo, "280-F");
+  assert.equal(d1.destination, "Hosakote Old Bus Stand");
 });

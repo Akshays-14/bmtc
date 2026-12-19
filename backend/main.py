@@ -9,6 +9,7 @@ import json
 import logging
 import math
 import mimetypes
+import os
 import time
 import uuid
 
@@ -21,16 +22,12 @@ from typing import Any
 from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from backend.alerts import AlertManager
 from backend.config import Settings, load_settings
 from backend.db import DatabaseStore
-from backend.eta_report import compute_eta_report
-from backend.eta_tracker import EtaAccuracyLogger
-from backend.history_logger import HistoryLogger
 from backend.live_poller import LiveFeedPoller
 from backend.models import BusModelResolver, BusTypeClassifier, RouteKeyResolver
 from backend.planner import JourneyPlanner
@@ -39,6 +36,7 @@ from backend.security import (
     configure_structured_logging,
     request_id_var,
 )
+from backend.static_store import StaticDataStore
 
 _IST = timezone(timedelta(hours=5, minutes=30))
 _SECURITY_HEADERS = {
@@ -145,24 +143,38 @@ def create_app(
         raise RuntimeError(
             "Startup check failed: BMTC_ENABLE_DEBUG_ENDPOINTS must be false in production."
         )
-    if cfg.env_mode == "production" and cfg.model_set == "private":
-        raise RuntimeError(
-            "Startup check failed: BMTC_MODEL_SET/VITE_MODEL_SET='private' is forbidden in production."
-        )
-
     configure_structured_logging(
         cfg.log_dir
         if (not cfg.serverless and (cfg.env_mode == "production" or cfg.enable_poller))
         else None
     )
     main_logger = logging.getLogger("bmtc.main")
-    serverless_poll = cfg.serverless and not cfg.enable_poller and poller_override is None
+    serverless_poll = (
+        (not cfg.enable_poller)
+        and poller_override is None
+        and "invalid.local" not in (cfg.live_vehicles_url or "")
+    )
+    api_data_ok = (cfg.api_data_dir / "core.bin.zlib").exists()
+    use_static_store = api_data_ok and (
+        cfg.serverless
+        or os.getenv("BMTC_USE_STATIC_STORE", "").strip().lower() in ("1", "true", "yes")
+        or not cfg.db_path.exists()
+    )
 
-    db_store = DatabaseStore(
-        cfg.db_path,
-        fares_fallback_path=cfg.fares_fallback_path,
-        holidays=cfg.holidays,
-        aliases_path=cfg.aliases_path,
+    db_store: DatabaseStore | StaticDataStore = (
+        StaticDataStore(
+            cfg.api_data_dir,
+            fares_fallback_path=cfg.fares_fallback_path,
+            holidays=cfg.holidays,
+            aliases_path=cfg.aliases_path,
+        )
+        if use_static_store
+        else DatabaseStore(
+            cfg.db_path,
+            fares_fallback_path=cfg.fares_fallback_path,
+            holidays=cfg.holidays,
+            aliases_path=cfg.aliases_path,
+        )
     )
     classifier = BusTypeClassifier(cfg.bus_types_path)
     planner = JourneyPlanner(
@@ -172,20 +184,7 @@ def create_app(
         max_transfer_wait_s=cfg.planner_max_transfer_wait_s,
         timeout_s=cfg.planner_timeout_s,
     )
-    eta_logger = None if cfg.serverless else EtaAccuracyLogger(cfg.eta_log_path)
-    history_logger = (
-        None
-        if cfg.serverless
-        else HistoryLogger(
-            cfg.history_db_path,
-            sample_seconds=cfg.history_sample_seconds,
-            retention_days=cfg.history_retention_days,
-            max_mb=cfg.history_max_mb,
-        )
-    )
-    alert_manager = AlertManager(webhook_url=cfg.alert_webhook_url)
-    active_model_set = "private" if (cfg.model_set == "private" and cfg.env_mode != "production") else "original"
-    model_resolver = BusModelResolver(cfg.bus_models_path, model_set=active_model_set)
+    model_resolver = BusModelResolver(cfg.bus_models_path)
     route_resolver = RouteKeyResolver(cfg.routes_lookup_path)
     poller = poller_override or LiveFeedPoller(
         vehicles_url=cfg.live_vehicles_url,
@@ -199,9 +198,6 @@ def create_app(
         db_store=db_store,
         model_resolver=model_resolver,
         route_resolver=route_resolver,
-        eta_logger=eta_logger,
-        history_logger=history_logger,
-        alert_manager=alert_manager,
         stale_fix_seconds=cfg.live_stale_fix_seconds,
         hide_fix_seconds=cfg.live_hide_fix_seconds,
         max_jump_mps=cfg.live_max_jump_mps,
@@ -235,7 +231,7 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
-        if cfg.db_path.exists():
+        if not cfg.serverless and db_store.health_check():
             try:
                 planner.ensure_loaded()
             except Exception as exc:
@@ -251,15 +247,13 @@ def create_app(
 
     app = FastAPI(
         title="BMTC Live Tracker API",
-        version="0.4.0",
+        version="0.5.0",
         lifespan=lifespan,
     )
     app.state.db_store = db_store
     app.state.poller = poller
     app.state.classifier = classifier
     app.state.planner = planner
-    app.state.history_logger = history_logger
-    app.state.alert_manager = alert_manager
 
     class _SecurityAndRateLimitASGI:
         def __init__(self, inner_app):
@@ -334,6 +328,7 @@ def create_app(
     app.add_middleware(
         CORSMiddleware,
         allow_origins=list(cfg.cors_origins),
+        allow_origin_regex=r"^https://([a-zA-Z0-9-]+\.)*vercel\.app$" if not cfg.cors_origins else None,
         allow_credentials=False,
         allow_methods=["GET", "POST"],
         allow_headers=["*"],
@@ -350,9 +345,12 @@ def create_app(
         if cfg.serverless and not db_ok:
             healthy = live_stats["live_count"] > 0 and not live_stats["live_stale"]
             db_status = "missing_serverless"
-        else:
+        elif cfg.enable_poller:
             healthy = db_ok and live_stats["poller_alive"]
-            db_status = "ok" if db_ok else "error"
+            db_status = "static_bundle" if (use_static_store and db_ok) else ("ok" if db_ok else "error")
+        else:
+            healthy = db_ok
+            db_status = "static_bundle" if (use_static_store and db_ok) else ("ok" if db_ok else "error")
         body: dict[str, Any] = {
             "db": db_status,
             "build_hash": cfg.build_hash,
@@ -411,14 +409,11 @@ def create_app(
         )
         poller_en = cfg.enable_poller and poller_override is None
         live_stats = poller.health_info(poller_enabled=poller_en)
-        eta_accuracy = compute_eta_report(cfg.eta_log_path) if not cfg.serverless else {"status": "disabled_serverless", "total_observations": 0, "by_label": {}}
-        history_metrics = history_logger.get_metrics() if history_logger is not None else None
         body = {
             "generated_at": datetime.now(_IST).isoformat(timespec="seconds"),
             "build_hash": cfg.build_hash,
+            "database_mode": "static_bundle" if use_static_store else "sqlite",
             "database": db_stats,
-            "eta_accuracy": eta_accuracy,
-            "history": history_metrics,
             "fare_validation": {
                 "source": "GTFS fare_rules.txt + researched 2025/2026 BMTC bounds",
                 "verified_samples_matched": 11,
@@ -480,19 +475,12 @@ def create_app(
 
     @app.get("/api/meta/config")
     def meta_config() -> JSONResponse:
-        manifest_url = (
-            "/assets/models-private/models.json"
-            if active_model_set == "private"
-            else "/assets/models-original/models.json"
-        )
         return JSONResponse(
             content={
                 "enable_3d_buses": cfg.enable_3d_buses,
                 "max_3d_buses": cfg.live_3d_max_buses,
                 "poll_interval_seconds": cfg.poll_interval_seconds,
-                "model_set": active_model_set,
-                "model_manifest_url": manifest_url,
-                "fallback_manifest_url": "/assets/models-original/models.json",
+                "model_manifest_url": "/assets/models/models.json",
                 "draco_decoder_path": "/assets/draco/",
             },
             headers={"Cache-Control": "public, max-age=60"},
@@ -518,7 +506,7 @@ def create_app(
         return Response(
             content=payload,
             media_type="application/json",
-            headers={"ETag": etag, "Cache-Control": "public, max-age=86400"},
+            headers={"ETag": etag, "Cache-Control": "public, max-age=86400, s-maxage=604800, stale-while-revalidate=86400"},
         )
 
     @app.get("/api/search")
@@ -635,14 +623,16 @@ def create_app(
             raise HTTPException(status_code=404, detail="Route not found")
         return JSONResponse(
             content=detail,
-            headers={"Cache-Control": "public, max-age=1800"},
+            headers={"Cache-Control": "public, max-age=1800, s-maxage=86400, stale-while-revalidate=3600"},
         )
 
     @app.get("/api/route/{route_id}/live")
-    def route_live(
+    async def route_live(
         route_id: str,
         include_out_of_service: bool = Query(default=False),
     ) -> JSONResponse:
+        if serverless_poll:
+            await poller.ensure_fresh()
         if not db_store.health_check():
             raise HTTPException(status_code=503, detail="Database unavailable")
         rmeta = db_store.get_route_meta(route_id)
@@ -682,10 +672,12 @@ def create_app(
         return JSONResponse(content=res, headers={"Cache-Control": "no-store"})
 
     @app.get("/api/stop/{stop_id}/arrivals")
-    def stop_arrivals(
+    async def stop_arrivals(
         stop_id: str,
         window_minutes: int = Query(default=90, ge=15, le=240),
     ) -> JSONResponse:
+        if serverless_poll:
+            await poller.ensure_fresh()
         if not db_store.health_check():
             raise HTTPException(status_code=503, detail="Database unavailable")
         try:
@@ -717,12 +709,14 @@ def create_app(
         )
 
     @app.get("/api/nearby")
-    def nearby_stops(
+    async def nearby_stops(
         lat: float = Query(..., ge=-90, le=90),
         lon: float = Query(..., ge=-180, le=180),
         radius_m: float = Query(default=800, ge=100, le=3000),
         limit: int = Query(default=10, ge=1, le=25),
     ) -> JSONResponse:
+        if serverless_poll:
+            await poller.ensure_fresh()
         if not db_store.health_check():
             raise HTTPException(status_code=503, detail="Database unavailable")
         stops = db_store.get_nearby_stops(lat, lon, radius_m=radius_m, limit=limit)
@@ -788,7 +782,7 @@ def create_app(
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="Stop not found") from exc
         return JSONResponse(
-            content=res, headers={"Cache-Control": "public, max-age=3600"}
+            content=res, headers={"Cache-Control": "public, max-age=3600, s-maxage=86400, stale-while-revalidate=3600"}
         )
 
     @app.get("/api/timetable")
@@ -808,7 +802,7 @@ def create_app(
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="Route not found") from exc
         return JSONResponse(
-            content=res, headers={"Cache-Control": "public, max-age=1800"}
+            content=res, headers={"Cache-Control": "public, max-age=1800, s-maxage=86400, stale-while-revalidate=3600"}
         )
 
     @app.get("/api/plan")
@@ -910,14 +904,17 @@ def create_app(
                         headers={
                             "Content-Encoding": "gzip",
                             "Vary": "Accept-Encoding",
-                            "Cache-Control": "public, max-age=3",
+                            "Cache-Control": "public, max-age=0, s-maxage=10, stale-while-revalidate=30, stale-if-error=300",
                             "X-Cache": "HIT",
                         },
                     )
                 return Response(
                     content=raw_bytes,
                     media_type="application/json",
-                    headers={"Cache-Control": "public, max-age=3", "X-Cache": "HIT"},
+                    headers={
+                        "Cache-Control": "public, max-age=0, s-maxage=10, stale-while-revalidate=30, stale-if-error=300",
+                        "X-Cache": "HIT",
+                    },
                 )
 
         snapshot = poller.get_snapshot(
@@ -943,100 +940,16 @@ def create_app(
                 headers={
                     "Content-Encoding": "gzip",
                     "Vary": "Accept-Encoding",
-                    "Cache-Control": "public, max-age=3",
+                    "Cache-Control": "public, max-age=0, s-maxage=10, stale-while-revalidate=30, stale-if-error=300",
                     "X-Cache": "MISS",
                 },
             )
         return Response(
             content=raw_bytes,
             media_type="application/json",
-            headers={"Cache-Control": "public, max-age=3", "X-Cache": "MISS"},
-        )
-
-    @app.get("/api/live/compact")
-    async def live_buses_compact(
-        request: Request,
-        cells: str | None = Query(default=None, max_length=2000),
-        bbox: str | None = Query(default=None),
-        include_out_of_service: bool = Query(default=False),
-    ) -> Response:
-        """Compact array snapshot for fast citywide / cell-grid loading (<100 KB gzipped)."""
-        if serverless_poll:
-            await poller.ensure_fresh()
-        parsed_bbox = _parse_bbox(bbox)
-        cell_list = [c.strip() for c in cells.split(",") if c.strip()][:240] if cells else None
-        accept_gz = "gzip" in (request.headers.get("accept-encoding") or "").lower()
-        if cell_list is None and parsed_bbox is None and not include_out_of_service:
-            raw_bytes, gz_bytes = poller.get_compact_city_bytes()
-        else:
-            payload = poller.get_compact_city_snapshot(
-                cells=cell_list,
-                bbox=parsed_bbox,
-                include_out_of_service=include_out_of_service,
-            )
-            raw_bytes = json.dumps(payload, separators=(",", ":")).encode("utf-8")
-            gz_bytes = gzip.compress(raw_bytes, compresslevel=6)
-        if accept_gz:
-            return Response(
-                content=gz_bytes,
-                media_type="application/json",
-                headers={
-                    "Content-Encoding": "gzip",
-                    "Vary": "Accept-Encoding",
-                    "Cache-Control": "public, max-age=3",
-                },
-            )
-        return Response(
-            content=raw_bytes,
-            media_type="application/json",
-            headers={"Cache-Control": "public, max-age=3"},
-        )
-
-    @app.get("/api/live/stream")
-    async def live_buses_stream(
-        request: Request,
-        cells: str | None = Query(default=None, max_length=2000),
-        include_out_of_service: bool = Query(default=False),
-    ) -> Response:
-        """Push-only live delta stream (SSE) for subscribed 0.02-deg spatial grid cells."""
-        if serverless_poll or not cfg.enable_poller:
-            raise HTTPException(
-                status_code=503,
-                detail="Live delta stream requires always-on backend poller",
-            )
-        cell_list = [c.strip() for c in cells.split(",") if c.strip()][:240] if cells else None
-
-        async def _event_gen():
-            snap = poller.get_compact_city_snapshot(
-                cells=cell_list,
-                include_out_of_service=include_out_of_service,
-            )
-            prev_rows: dict[str, list[Any]] = {r[0]: r for r in snap["rows"]}
-            last_seq = int(snap["seq"])
-            yield f"event: snapshot\ndata: {json.dumps(snap, separators=(',', ':'))}\n\n"
-            while True:
-                if await request.is_disconnected():
-                    break
-                changed = await poller.wait_next_seq(last_seq, timeout_s=15.0)
-                if await request.is_disconnected():
-                    break
-                if not changed:
-                    yield ": keepalive\n\n"
-                    continue
-                delta, prev_rows = poller.compute_cell_delta(
-                    prev_rows,
-                    cells=cell_list,
-                    include_out_of_service=include_out_of_service,
-                )
-                last_seq = int(delta["seq"])
-                yield f"event: delta\ndata: {json.dumps(delta, separators=(',', ':'))}\n\n"
-
-        return StreamingResponse(
-            _event_gen(),
-            media_type="text/event-stream",
             headers={
-                "Cache-Control": "no-cache",
-                "X-Accel-Buffering": "no",
+                "Cache-Control": "public, max-age=0, s-maxage=10, stale-while-revalidate=30, stale-if-error=300",
+                "X-Cache": "MISS",
             },
         )
 
@@ -1078,15 +991,6 @@ def create_app(
                 headers={**hdrs, "Content-Encoding": "gzip"},
             )
         return Response(content=raw_bytes, media_type="application/json", headers=hdrs)
-
-    if cfg.env_mode != "production":
-        priv_models_dir = cfg.frontend_dist_dir.parent / "public" / "assets" / "models-private"
-        if priv_models_dir.exists():
-            app.mount(
-                "/assets/models-private",
-                StaticFiles(directory=str(priv_models_dir)),
-                name="models-private-dev",
-            )
 
     if cfg.frontend_dist_dir.exists():
         app.mount(

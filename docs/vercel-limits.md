@@ -1,0 +1,24 @@
+# Vercel Hobby Limits & Architecture Design Constraints
+
+**Verified:** 2026-12-19 via Vercel official documentation (`vercel.com/docs/limits`, `vercel.com/docs/functions/limitations`, `vercel.com/docs/headers/cache-control-headers`, `vercel.com/docs/cron-jobs/usage-and-pricing`, `vercel.com/docs/limits/fair-use-guidelines`).
+
+## 1. Current Vercel Hobby Plan Limits
+
+| Limit | Hobby Value | Official Source / Doc | Impact on BMTC Live App |
+| --- | --- | --- | --- |
+| **Function Bundle Size** | **250 MB** uncompressed (Node/general); **500 MB** uncompressed (Python) | [Vercel Functions Limitations](https://vercel.com/docs/functions/limitations) | **Blocks** `data/bmtc.db` (426 MB) + Python ML/heavy deps in functions; forces us to convert 374 MB GTFS into compact prebuilt lookup/RAPTOR/fare files (target < 25 MB compressed). |
+| **Function `maxDuration`** | **300 s** (5 min) max default/cap on Hobby | [Vercel Functions Limitations](https://vercel.com/docs/functions/limitations) | Plenty for cold API calls (< 1s), but serverless functions must NOT hold long-lived SSE connections or run continuous pollers. |
+| **Function Memory / CPU** | **2 GB** memory (1 vCPU) default on Hobby | [Vercel Functions Limitations](https://vercel.com/docs/functions/limitations) | Sufficient to load compact JSON/binary planner & route tables in memory on cold start if kept small (~10–40 MB). |
+| **Request / Response Payload Size** | **4.5 MB** hard limit per request or response body | [Vercel Limits Overview](https://vercel.com/docs/limits) | **Blocks** sending full stop GeoJSON (~2+ MB raw) or full timetables through functions unnecessarily. Serve static GTFS artifacts directly from Vercel CDN (`/data/*`) and keep `/api/live` <= ~100 KB gzipped. |
+| **Static File & Upload Limits** | **100 MB** per individual file upload; **15,000** source files max on CLI deploy (`--archive=tgz` workaround above) | [Vercel Limits Overview](https://vercel.com/docs/limits) | All committed static files (`.glb`, glyphs, `/data/*` shards) must stay well under 50 MB each (also GitHub's 100 MB hard file cap) and under 15,000 total files (shard per route/stop cleanly, do not emit 10,000 tiny stop files!). |
+| **Build Time / Deployments** | **45 minutes** max build time; **100** deployments/day; **100** builds/hr | [Vercel Limits Overview](https://vercel.com/docs/limits) | Build command (`vite build` + copy) runs in seconds using only already-committed `/data/*` artifacts. Raw GTFS (~374 MB) is processed locally via `scripts/build_static_data.py`. |
+| **CDN Cache (`Cache-Control`)** | `s-maxage`, `stale-while-revalidate`, `stale-if-error` supported on Edge Network (`s-maxage` stripped from browser header) | [Vercel Cache-Control Headers](https://vercel.com/docs/headers/cache-control-headers) | `/api/live` uses `public, max-age=0, s-maxage=10, stale-while-revalidate=30, stale-if-error=300` so many users share one upstream `reclaim.city` poll and outages serve cached snapshots. |
+| **Cron Jobs** | **Once per day** max frequency on Hobby (hourly precision window); sub-daily intervals rejected | [Vercel Cron Jobs Usage & Pricing](https://vercel.com/docs/cron-jobs/usage-and-pricing) | Cannot use Vercel Cron for 5s/10s live bus polling. Replaced by CDN-cached `/api/live` (`s-maxage=10`). |
+| **Hobby Terms / Fair Use** | Non-commercial/personal/open-source; prohibits persistent always-on servers or unconstrained public proxy abuse | [Vercel Fair Use Guidelines](https://vercel.com/docs/limits/fair-use-guidelines) | Keep tracker non-commercial/informational, respect upstream `reclaim.city` with ETag + CDN `s-maxage`, and provide `DISABLE_RECLAIM_UPSTREAM=1` kill switch. |
+
+## 2. Features Blocked by Vercel Limits & Alternatives Used
+
+1. **Always-on background poller + SSE delta streaming (`/api/live/stream`):** Vercel Functions are stateless/short-lived and Hobby Crons run at most once/day -> **Alternative:** CDN-cached `/api/live` (`s-maxage=10, stale-while-revalidate=30, stale-if-error=300`) polled every 10–15s by clients with IndexedDB last-good fallback.
+2. **426 MB SQLite `bmtc.db` inside runtime API:** Exceeds practical cold-start I/O, GitHub 100 MB file cap, and total bundle budget -> **Alternative:** `scripts/build_static_data.py` precomputes compact static JSON/binary lookups, FTS/search index, sharded geometries/timetables (`frontend/public/data/`), and compact RAPTOR/fare tables (`api/_data/`).
+3. **Persistent runtime position history SQLite + ETA calibration loop:** Serverless filesystem is ephemeral across invocations -> **Alternative:** Removed from runtime deployment and documented in `docs/vercel-tradeoffs.md`; static timetable + live `trip_updates`/speed estimation handles ETAs.
+4. **Full 15,000-file limit risk with Kannada font PBFs & route shards:** Uncompressed Noto Sans Kannada PBFs cover 256-codepoint Unicode ranges cleanly with ~32 files, keeping total repo file count well under 15,000.

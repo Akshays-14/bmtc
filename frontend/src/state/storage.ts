@@ -243,13 +243,7 @@ export function getEnable3dBuses(): boolean {
   } catch {
     // Ignore storage error
   }
-  if (typeof window === "undefined") return false;
-  try {
-    const canvas = document.createElement("canvas");
-    return Boolean(window.WebGL2RenderingContext && canvas.getContext("webgl2"));
-  } catch {
-    return false;
-  }
+  return true;
 }
 
 export function setEnable3dBuses(val: boolean): void {
@@ -267,10 +261,7 @@ export function getTheme(): "light" | "dark" {
   } catch {
     // Ignore
   }
-  return typeof window !== "undefined" &&
-    window.matchMedia?.("(prefers-color-scheme: dark)")?.matches
-    ? "dark"
-    : "light";
+  return "light";
 }
 
 export function setTheme(theme: "light" | "dark"): void {

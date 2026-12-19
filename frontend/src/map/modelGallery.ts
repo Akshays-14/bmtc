@@ -2,11 +2,10 @@ import * as THREE from "three";
 import { DRACOLoader } from "three/examples/jsm/loaders/DRACOLoader.js";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
-import { formatPlateText, type ModelManifest, type ModelSetKind } from "./bus3dUtils";
+import { formatPlateText, type ModelManifest } from "./bus3dUtils";
 import { TextAtlasManager } from "./textAtlas";
 
 export interface ModelGalleryOptions {
-  modelSet: ModelSetKind;
   dracoDecoderPath?: string;
 }
 
@@ -23,7 +22,7 @@ export async function mountModelGallery(opts: ModelGalleryOptions): Promise<void
   toolbar.style.cssText =
     "position:fixed;top:10px;left:10px;right:10px;z-index:20;display:flex;flex-wrap:wrap;gap:8px;align-items:center;background:rgba(15,23,42,0.88);padding:10px 14px;border-radius:14px;border:1px solid #334155;";
   toolbar.innerHTML = `
-    <strong style="font-size:14px">3D Model Inspector (${opts.modelSet})</strong>
+    <strong style="font-size:14px">3D Model Inspector (Re:Claim 6-model set)</strong>
     <span style="font-size:12px;color:#94a3b8">All buses rotated to +Z forward (orange arrow = +Z heading)</span>
     <div style="display:flex;gap:6px;margin-left:auto;flex-wrap:wrap">
       <button type="button" data-view="front" class="gal-btn">Front / Boards</button>
@@ -68,19 +67,9 @@ export async function mountModelGallery(opts: ModelGalleryOptions): Promise<void
   const loader = new GLTFLoader();
   loader.setDRACOLoader(draco);
 
-  const manifestUrl =
-    opts.modelSet === "private"
-      ? "/assets/models-private/models.json"
-      : "/assets/models-original/models.json";
+  const manifestUrl = "/assets/models/models.json";
   const manifest = (await (await fetch(manifestUrl)).json()) as ModelManifest;
   const baseDir = manifestUrl.replace(/[^/]+$/, "");
-
-  const lodManifest =
-    opts.modelSet === "private"
-      ? await fetch("/assets/models-private-lod/models.json")
-          .then((r) => (r.ok ? r.json() : null))
-          .catch(() => null)
-      : null;
 
   const groupAll = new THREE.Group();
   const groupLods = new THREE.Group();
@@ -172,7 +161,7 @@ export async function mountModelGallery(opts: ModelGalleryOptions): Promise<void
     const entry = manifest.models[idx];
     const buf = await (await fetch(`${baseDir}${entry.file}`)).arrayBuffer();
     const gltf = await loader.parseAsync(buf, baseDir);
-    buildPreparedDisplay(gltf.scene, opts.modelSet === "private");
+    buildPreparedDisplay(gltf.scene, true);
 
     const wrapper = new THREE.Group();
     wrapper.position.set(startX + idx * spacingX, 0, 0);
@@ -181,37 +170,32 @@ export async function mountModelGallery(opts: ModelGalleryOptions): Promise<void
     groupAll.add(wrapper);
     sampleSummary.push(`${entry.id} (${(entry as { triangles?: number }).triangles ?? "?"} tris)`);
 
-    // Add LOD0 / LOD1 / LOD2 side-by-side comparison for the first private model (ordinary-bs4 / vajra-volvo)
-    if (opts.modelSet === "private" && idx === 2 && lodManifest) {
-      const lodEntry = (lodManifest.models as Array<{ id: string; lod1File: string; lod2File: string; lod0Triangles: number; lod1Triangles: number; lod2Triangles: number }>).find(
-        (m) => m.id === entry.id,
-      );
-      if (lodEntry) {
-        const g0 = (await loader.parseAsync(buf, baseDir)).scene;
-        buildPreparedDisplay(g0, true);
-        const w0 = new THREE.Group();
-        w0.position.set(-6.0, 0, 0);
-        w0.add(g0);
-        addHeadingArrow(w0, 7.0);
+    // Add LOD0 / LOD1 / LOD2 side-by-side comparison for vajra-volvo
+    if (idx === 2 && entry.lod1File && entry.lod2File) {
+      const g0 = (await loader.parseAsync(buf, baseDir)).scene;
+      buildPreparedDisplay(g0, true);
+      const w0 = new THREE.Group();
+      w0.position.set(-6.0, 0, 0);
+      w0.add(g0);
+      addHeadingArrow(w0, 7.0);
 
-        const b1 = await (await fetch(`/assets/models-private-lod/${lodEntry.lod1File}`)).arrayBuffer();
-        const g1 = (await loader.parseAsync(b1, "/assets/models-private-lod/")).scene;
-        buildPreparedDisplay(g1, true);
-        const w1 = new THREE.Group();
-        w1.position.set(0, 0, 0);
-        w1.add(g1);
-        addHeadingArrow(w1, 7.0);
+      const b1 = await (await fetch(`${baseDir}${entry.lod1File}`)).arrayBuffer();
+      const g1 = (await loader.parseAsync(b1, baseDir)).scene;
+      buildPreparedDisplay(g1, true);
+      const w1 = new THREE.Group();
+      w1.position.set(0, 0, 0);
+      w1.add(g1);
+      addHeadingArrow(w1, 7.0);
 
-        const b2 = await (await fetch(`/assets/models-private-lod/${lodEntry.lod2File}`)).arrayBuffer();
-        const g2 = (await loader.parseAsync(b2, "/assets/models-private-lod/")).scene;
-        buildPreparedDisplay(g2, true);
-        const w2 = new THREE.Group();
-        w2.position.set(6.0, 0, 0);
-        w2.add(g2);
-        addHeadingArrow(w2, 7.0);
+      const b2 = await (await fetch(`${baseDir}${entry.lod2File}`)).arrayBuffer();
+      const g2 = (await loader.parseAsync(b2, baseDir)).scene;
+      buildPreparedDisplay(g2, true);
+      const w2 = new THREE.Group();
+      w2.position.set(6.0, 0, 0);
+      w2.add(g2);
+      addHeadingArrow(w2, 7.0);
 
-        groupLods.add(w0, w1, w2);
-      }
+      groupLods.add(w0, w1, w2);
     }
   }
 

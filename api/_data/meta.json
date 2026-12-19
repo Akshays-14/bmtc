@@ -1,0 +1,20 @@
+{
+  "generated_at": "2026-12-19T10:08:10.197403+00:00",
+  "build_hash": "f8a8d4db0338",
+  "gtfs_date": "20261109",
+  "db_build_hash": "f8a8d4db0338",
+  "num_shards": 64,
+  "stats": {
+    "stops": 10165,
+    "routes": 5359,
+    "unique_route_numbers": 5211,
+    "trips": 76675,
+    "shapes": 9242,
+    "stop_times": 2273542,
+    "fare_rules": 4076274,
+    "fare_verified_samples": 250,
+    "fare_verified_matched": 250,
+    "stops_kn_pct": 97.5,
+    "routes_derived_kn_pct": 99.9
+  }
+}

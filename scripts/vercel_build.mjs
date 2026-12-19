@@ -17,9 +17,4 @@ execSync("npm run build", { cwd: frontendDir, stdio: "inherit" });
 fs.rmSync(rootDist, { recursive: true, force: true });
 fs.cpSync(frontendDist, rootDist, { recursive: true });
 
-execSync("node scripts/check_no_private_assets.mjs dist", {
-  cwd: rootDir,
-  stdio: "inherit",
-});
-
 console.log(`[vercel_build] Copied frontend/dist -> ${rootDist}`);

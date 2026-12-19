@@ -10,13 +10,6 @@ function stampServiceWorkerVersion(): Plugin {
     name: "bmtc-sw-version-stamp",
     apply: "build",
     closeBundle() {
-      // Never leave models-private or models-private-lod in production build output
-      for (const dirName of ["models-private", "models-private-lod"]) {
-        const privOut = path.resolve(__dirname, "dist", "assets", dirName);
-        if (fs.existsSync(privOut)) {
-          fs.rmSync(privOut, { recursive: true, force: true });
-        }
-      }
       const distSw = path.resolve(__dirname, "dist", "sw.js");
       if (!fs.existsSync(distSw)) return;
       const hash = crypto
