@@ -1,5 +1,6 @@
 import type { Bus, BusType } from "../types/bus.ts";
 import busModelsCfg from "../../../shared/bus_models.json" with { type: "json" };
+import fleetSeriesCfg from "../../../shared/fleet_series.json" with { type: "json" };
 
 export type LodLevel = "dots" | "low" | "boards" | "plates";
 
@@ -230,18 +231,34 @@ export function splitPlateSurfaceQuads(raw: RawSurfaceBuffers): {
   };
 }
 
-export function resolveModelId(
-  bus: Pick<Bus, "bus_type" | "model_id" | "vehicle_no">,
+interface FleetSeriesRule {
+  id: string;
+  pattern: string;
+  min_number?: number;
+  max_number?: number;
+  ac?: boolean | null;
+  model: string;
+  model_original?: string;
+  confidence: number;
+  evidence: string;
+}
+
+function extractKaNumber(reg: string): number | null {
+  const m = /^KA\d{2}[A-Z]{1,3}(\d{4})$/.exec(reg) || /(\d+)$/.exec(reg);
+  return m ? Number(m[1]) : null;
+}
+
+export function resolveModelWithEvidence(
+  bus: Pick<Bus, "bus_type" | "model_id" | "vehicle_no" | "ac" | "raw_flags">,
   availableModelIds?: ReadonlySet<string>,
   modelSet: ModelSetKind = "original",
-): string {
+): { modelId: string; verified: boolean; evidence: string } {
   const setsCfg = (busModelsCfg as {
     sets?: Record<
       string,
       {
         default_model?: string;
         by_bus_type?: Record<string, string>;
-        hash_pools?: Record<string, string[]>;
       }
     >;
   }).sets;
@@ -249,32 +266,80 @@ export function resolveModelId(
     default_model: busModelsCfg.default_model,
     by_bus_type: busModelsCfg.by_bus_type as Record<string, string>,
   };
-  const defaultId = activeCfg.default_model || (modelSet === "private" ? "ordinary-bs4" : "city-ordinary");
-  const pool = activeCfg.hash_pools?.[bus.bus_type as BusType];
+  const defaultId =
+    activeCfg.default_model ||
+    (modelSet === "private" ? "ordinary-bs4" : "city-ordinary");
 
-  let candidate: string;
-  if (pool && pool.length > 0) {
-    const cleanVeh = (bus.vehicle_no || "").trim().toUpperCase();
-    candidate = cleanVeh ? pool[stableHashU32(cleanVeh) % pool.length] : pool[0];
-  } else if (
-    modelSet === "original" &&
-    bus.model_id &&
-    bus.model_id.trim() &&
-    (!availableModelIds || availableModelIds.has(bus.model_id.trim()))
-  ) {
-    candidate = bus.model_id.trim();
-  } else {
-    candidate = activeCfg.by_bus_type?.[bus.bus_type as BusType] || defaultId;
+  const cleanVeh = (bus.vehicle_no || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+  const isAc = Boolean(
+    bus.ac ||
+      (bus.raw_flags || "").replace(/hb/g, "").includes("a") ||
+      bus.bus_type === "vajra" ||
+      bus.bus_type === "vayu_vajra" ||
+      bus.bus_type === "ac_volvo",
+  );
+  const num = cleanVeh ? extractKaNumber(cleanVeh) : null;
+
+  let candidate: string | null = null;
+  let verified = false;
+  let evidence = "service_default";
+
+  const rules = (fleetSeriesCfg as { rules?: FleetSeriesRule[] }).rules ?? [];
+  if (cleanVeh) {
+    for (const rule of rules) {
+      if (rule.evidence !== "code" && rule.evidence !== "ground_truth") continue;
+      if (rule.ac !== undefined && rule.ac !== null && Boolean(rule.ac) !== isAc) {
+        continue;
+      }
+      const re = new RegExp(rule.pattern);
+      if (!re.test(cleanVeh)) continue;
+      if (rule.min_number !== undefined && (num === null || num < rule.min_number)) {
+        continue;
+      }
+      if (rule.max_number !== undefined && (num === null || num > rule.max_number)) {
+        continue;
+      }
+      candidate =
+        modelSet === "private"
+          ? rule.model
+          : rule.model_original || defaultId;
+      verified = true;
+      evidence = rule.evidence;
+      break;
+    }
   }
 
-  if (!availableModelIds || availableModelIds.has(candidate)) {
-    return candidate;
+  if (!candidate) {
+    if (
+      modelSet === "original" &&
+      bus.model_id &&
+      bus.model_id.trim() &&
+      (!availableModelIds || availableModelIds.has(bus.model_id.trim()))
+    ) {
+      candidate = bus.model_id.trim();
+    } else {
+      candidate = activeCfg.by_bus_type?.[bus.bus_type as BusType] || defaultId;
+    }
   }
-  const typeFallback = activeCfg.by_bus_type?.[bus.bus_type as BusType] || defaultId;
-  if (availableModelIds.has(typeFallback)) {
-    return typeFallback;
+
+  if (availableModelIds && !availableModelIds.has(candidate)) {
+    const typeFallback = activeCfg.by_bus_type?.[bus.bus_type as BusType] || defaultId;
+    candidate = availableModelIds.has(typeFallback)
+      ? typeFallback
+      : availableModelIds.has(defaultId)
+        ? defaultId
+        : candidate;
   }
-  return availableModelIds.has(defaultId) ? defaultId : candidate;
+
+  return { modelId: candidate, verified, evidence };
+}
+
+export function resolveModelId(
+  bus: Pick<Bus, "bus_type" | "model_id" | "vehicle_no" | "ac" | "raw_flags">,
+  availableModelIds?: ReadonlySet<string>,
+  modelSet: ModelSetKind = "original",
+): string {
+  return resolveModelWithEvidence(bus, availableModelIds, modelSet).modelId;
 }
 
 export function select3DBusesWithCap<T extends Pick<Bus, "vehicle_no" | "lat" | "lon">>(
@@ -291,12 +356,6 @@ export function select3DBusesWithCap<T extends Pick<Bus, "vehicle_no" | "lat" | 
       dotFallbackVehicleNos: new Set(buses.map((b) => b.vehicle_no)),
     };
   }
-  if (buses.length <= cap) {
-    return {
-      buses3d: [...buses],
-      dotFallbackVehicleNos: new Set(),
-    };
-  }
 
   const cosLat = Math.cos((centerLat * Math.PI) / 180);
   const selUpper = selectedVehicleNo ? selectedVehicleNo.trim().toUpperCase() : null;
@@ -311,9 +370,10 @@ export function select3DBusesWithCap<T extends Pick<Bus, "vehicle_no" | "lat" | 
 
   scored.sort((a, b) => a.distSq - b.distSq);
   const buses3d = scored.slice(0, cap).map((item) => item.bus);
-  const dotFallbackVehicleNos = new Set(
-    scored.slice(cap).map((item) => item.bus.vehicle_no),
-  );
+  const dotFallbackVehicleNos =
+    buses.length <= cap
+      ? new Set<string>()
+      : new Set(scored.slice(cap).map((item) => item.bus.vehicle_no));
   return { buses3d, dotFallbackVehicleNos };
 }
 

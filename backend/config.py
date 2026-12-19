@@ -61,6 +61,7 @@ class Settings:
     enable_3d_buses: bool = True
     live_3d_max_buses: int = 400
     serverless: bool = False
+    routes_lookup_path: Path = ROOT_DIR / "shared" / "routes_lookup.json.gz"
 
 
 def _detect_build_hash(frontend_dist_dir: Path) -> str:
@@ -136,9 +137,11 @@ def load_settings() -> Settings:
         ),
         live_trip_updates_url=os.getenv(
             "BMTC_LIVE_TRIP_UPDATES_URL",
-            "https://maps.reclaim.city/bengaluru/rt/trip_updates.json",
+            "" if is_serverless else "https://maps.reclaim.city/bengaluru/rt/trip_updates.json",
         ),
-        poll_interval_seconds=float(os.getenv("BMTC_POLL_INTERVAL_SECONDS", "10")),
+        poll_interval_seconds=float(
+            os.getenv("BMTC_POLL_INTERVAL_SECONDS", "5")
+        ),
         upstream_timeout_seconds=float(
             os.getenv("BMTC_UPSTREAM_TIMEOUT_SECONDS", "10")
         ),
@@ -173,7 +176,7 @@ def load_settings() -> Settings:
             os.getenv("BMTC_HISTORY_DB_PATH", ""), default_history_db
         ),
         history_sample_seconds=float(
-            os.getenv("BMTC_HISTORY_SAMPLE_SECONDS", "45")
+            os.getenv("BMTC_HISTORY_SAMPLE_SECONDS", "90")
         ),
         history_retention_days=int(
             os.getenv("BMTC_HISTORY_RETENTION_DAYS", "14")
@@ -191,7 +194,18 @@ def load_settings() -> Settings:
             os.getenv("BMTC_ALIASES_PATH", ""), "docs/aliases.json"
         ),
         model_set=(
-            os.getenv("BMTC_MODEL_SET", os.getenv("VITE_MODEL_SET", "original"))
+            os.getenv(
+                "BMTC_MODEL_SET",
+                os.getenv(
+                    "VITE_MODEL_SET",
+                    "private"
+                    if (
+                        env_mode != "production"
+                        and (ROOT_DIR / "frontend" / "public" / "assets" / "models-private" / "models.json").exists()
+                    )
+                    else "original",
+                ),
+            )
             .strip()
             .lower()
             or "original"
@@ -202,4 +216,7 @@ def load_settings() -> Settings:
         not in ("0", "false", "no"),
         live_3d_max_buses=int(os.getenv("BMTC_3D_MAX_BUSES", "400")),
         serverless=is_serverless,
+        routes_lookup_path=_resolve_path(
+            os.getenv("BMTC_ROUTES_LOOKUP_PATH", ""), "shared/routes_lookup.json.gz"
+        ),
     )

@@ -10,12 +10,14 @@ import { getLang, localizedStopName, setLang, t } from "../i18n";
 import { getLastUserCoords } from "../map/userLocation";
 import {
   getClassicMode,
+  getDarkTextWeight,
   getEnable3dBuses,
   getHomePlace,
   getReduceMotion,
   getTheme,
   getWorkPlace,
   setClassicMode,
+  setDarkTextWeight,
   setEnable3dBuses,
   setHomePlace,
   setReduceMotion,
@@ -38,8 +40,10 @@ export interface MoreSheetCallbacks {
   onReduceMotionChanged?: (enabled: boolean) => void;
   onEnable3dChanged?: (enabled: boolean) => void;
   onThemeChanged?: (theme: "light" | "dark") => void;
+  onDarkWeightChanged?: (weight: "light" | "regular") => void;
   onClassicModeChanged?: (classic: boolean) => void;
   is3dFeatureEnabled?: () => boolean;
+  getModelSet?: () => "original" | "private";
 }
 
 export class MoreSheetController {
@@ -608,17 +612,27 @@ export class MoreSheetController {
     const rm = getReduceMotion();
     const use3d = getEnable3dBuses();
     const theme = getTheme();
+    const darkWeight = getDarkTextWeight();
     const classic = getClassicMode();
     const feature3d = this.callbacks.is3dFeatureEnabled?.() ?? true;
+    const modelSet = this.callbacks.getModelSet?.() ?? "original";
+    const modelSetLabel =
+      modelSet === "private"
+        ? "private (local only — not for public deploy)"
+        : "original";
     container.innerHTML = `
       <div class="tool-card">
         <h3>${escapeHtml(t("about_title"))}</h3>
         <div class="banner banner-warn">${escapeHtml(t("about_not_affiliated"))}</div>
+        <div class="placeholder-box">3D model set: <strong>${escapeHtml(modelSetLabel)}</strong></div>
         <div class="placeholder-box">${escapeHtml(t("about_privacy"))}</div>
         <div class="placeholder-box">${escapeHtml(t("about_sources"))}</div>
         <div class="seg-row seg-wrap">
           <button type="button" class="seg-btn ${theme === "dark" ? "is-active" : ""}" id="about-theme-btn" aria-pressed="${theme === "dark"}">
             ${escapeHtml(t("theme_label"))}: <strong>${escapeHtml(theme === "dark" ? t("theme_dark") : t("theme_light"))}</strong>
+          </button>
+          <button type="button" class="seg-btn ${darkWeight === "regular" ? "is-active" : ""}" id="about-dark-weight-btn" aria-pressed="${darkWeight === "regular"}">
+            ${escapeHtml(t("dark_weight_label"))}: <strong>${escapeHtml(darkWeight === "regular" ? t("dark_weight_regular") : t("dark_weight_light"))}</strong>
           </button>
           <button type="button" class="seg-btn ${classic ? "is-active" : ""}" id="about-classic-btn" aria-pressed="${classic}">
             ${escapeHtml(t("classic_mode"))}: <strong>${classic ? "ON" : "OFF"}</strong>
@@ -646,6 +660,12 @@ export class MoreSheetController {
       const next = getTheme() === "dark" ? "light" : "dark";
       setTheme(next);
       this.callbacks.onThemeChanged?.(next);
+      this.renderAbout(container);
+    });
+    container.querySelector("#about-dark-weight-btn")?.addEventListener("click", () => {
+      const next = getDarkTextWeight() === "regular" ? "light" : "regular";
+      setDarkTextWeight(next);
+      this.callbacks.onDarkWeightChanged?.(next);
       this.renderAbout(container);
     });
     container.querySelector("#about-classic-btn")?.addEventListener("click", () => {

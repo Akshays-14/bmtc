@@ -1,0 +1,87 @@
+{
+  "version": "1",
+  "min_csv_accuracy": 0.9,
+  "rules": [
+    {
+      "id": "ka51ak_ac_vayuvajra",
+      "pattern": "^KA51AK\\d+$",
+      "ac": true,
+      "model": "vayuvajra-ev",
+      "model_original": "airport-ev",
+      "confidence": 0.95,
+      "evidence": "code",
+      "notes": "Re:Claim live.js?v=23 modelOf(): KA51AK with 'a' flag maps to Switch EiV12 AC airport EV"
+    },
+    {
+      "id": "ka01_airport_ev",
+      "pattern": "^KA01(AU|AR|AQ)\\d+$",
+      "ac": null,
+      "model": "vayuvajra-ev",
+      "model_original": "airport-ev",
+      "confidence": 0.95,
+      "evidence": "code",
+      "notes": "Re:Claim live.js?v=23 modelOf(): KA01AU/AR/AQ airport Vayu Vajra fleet"
+    },
+    {
+      "id": "ka51ah_astra_ev",
+      "pattern": "^KA51AH\\d+$",
+      "ac": false,
+      "model": "astra-switch",
+      "model_original": "ev-12m",
+      "confidence": 0.95,
+      "evidence": "code",
+      "notes": "Re:Claim live.js?v=23 modelOf(): KA51AH Switch EiV12 non-AC EV"
+    },
+    {
+      "id": "ka51ak_tata_ev",
+      "pattern": "^KA51AK\\d+$",
+      "ac": false,
+      "model": "tata-ev",
+      "model_original": "ev-12m",
+      "confidence": 0.98,
+      "evidence": "ground_truth",
+      "notes": "Observed directly on KA51AK0583 -> tata-ev and Re:Claim live.js?v=23"
+    },
+    {
+      "id": "ka51ajal_tata_ev",
+      "pattern": "^KA51(AJ|AL)\\d+$",
+      "ac": false,
+      "model": "tata-ev",
+      "model_original": "ev-12m",
+      "confidence": 0.9,
+      "evidence": "code",
+      "notes": "Re:Claim live.js?v=23 modelOf() lists KA51AJ/AL as Tata EV (note: KA51AJ8594 unverified visually)"
+    },
+    {
+      "id": "ka53f_sarige_bs6",
+      "pattern": "^KA53F\\d+$",
+      "ac": false,
+      "model": "sarige-bs6",
+      "model_original": "city-ordinary",
+      "confidence": 0.9,
+      "evidence": "code",
+      "notes": "Re:Claim live.js?v=23 modelOf(): KA53F series Ashok Leyland BS-VI Sarige"
+    },
+    {
+      "id": "ka57f_high_sarige_bs6",
+      "pattern": "^KA57F(\\d+)$",
+      "min_number": 4700,
+      "ac": false,
+      "model": "sarige-bs6",
+      "model_original": "city-ordinary",
+      "confidence": 0.9,
+      "evidence": "code",
+      "notes": "Re:Claim live.js?v=23 modelOf(): KA57F >= 4700 maps to BS-VI Sarige"
+    },
+    {
+      "id": "ka57f_ka01f_bs4",
+      "pattern": "^KA(57|01)F\\d+$",
+      "ac": false,
+      "model": "ordinary-bs4",
+      "model_original": "city-ordinary",
+      "confidence": 0.9,
+      "evidence": "code",
+      "notes": "Re:Claim live.js?v=23 modelOf(): remaining KA57F (<4700) and KA01F map to ordinary-bs4"
+    }
+  ]
+}

@@ -7,5 +7,11 @@ frontend/dist/
 dist/
 gtfs/
 data/
+logs/
+*.log
+*.db
+*.db-wal
+*.db-shm
 .env
 frontend/public/assets/models-private/
+frontend/public/assets/models-private-lod/

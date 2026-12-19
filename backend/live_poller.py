@@ -25,8 +25,12 @@ from backend.models import (
     BusType,
     BusTypeClassifier,
     EtaLabel,
+    RouteKeyResolver,
     ServiceStatus,
     UpcomingStopEta,
+    format_registration_plate,
+    looks_like_raw_id,
+    sanitize_stop_name,
 )
 
 logger = logging.getLogger("bmtc.live_poller")
@@ -55,6 +59,10 @@ def _bus_matches_filter_token(bus: Bus, token: str) -> bool:
         return _is_ac_bus(bus)
     if tok == "non_ac":
         return not _is_ac_bus(bus)
+    if tok == "regular":
+        return bus.bus_type == BusType.ORDINARY and bus.service_family != "express"
+    if tok == "express":
+        return bus.type_key == "express" or bus.service_family == "express"
     if tok == "low_floor":
         return "low_floor" in bus.tags or bus.bus_type == BusType.LOW_FLOOR
     if tok == "electric":
@@ -65,6 +73,8 @@ def _bus_matches_filter_token(bus: Bus, token: str) -> bool:
 def _compute_filter_counts(buses: list[Bus]) -> dict[str, int]:
     counts: dict[str, int] = {
         "all": len(buses),
+        "regular": 0,
+        "express": 0,
         "ac": 0,
         "non_ac": 0,
         "electric": 0,
@@ -82,6 +92,10 @@ def _compute_filter_counts(buses: list[Bus]) -> dict[str, int]:
             counts["ac"] += 1
         else:
             counts["non_ac"] += 1
+        if b.service_family == "express" or b.type_key == "express":
+            counts["express"] += 1
+        elif b.bus_type == BusType.ORDINARY:
+            counts["regular"] += 1
         if "low_floor" in b.tags or b.bus_type == BusType.LOW_FLOOR:
             counts["low_floor"] += 1
         bt = b.bus_type.value
@@ -295,6 +309,7 @@ def parse_gtfs_rt_snapshot(
     max_jump_mps: float = 40.0,
     stale_fix_seconds: int = 180,
     model_resolver: BusModelResolver | None = None,
+    route_resolver: RouteKeyResolver | None = None,
 ) -> tuple[list[Bus], dict[str, Any]]:
     """Validate and normalize GTFS-RT vehicle_positions.json behind the same Bus model."""
     if not isinstance(vp_payload, dict):
@@ -377,6 +392,7 @@ def parse_gtfs_rt_snapshot(
         max_jump_mps=max_jump_mps,
         stale_fix_seconds=stale_fix_seconds,
         model_resolver=model_resolver,
+        route_resolver=route_resolver,
     )
     meta["dropped"] += extra_dropped
     meta["feed_timestamp"] = fallback_ts
@@ -396,6 +412,7 @@ def parse_live_snapshot(
     max_jump_mps: float = 40.0,
     stale_fix_seconds: int = 180,
     model_resolver: BusModelResolver | None = None,
+    route_resolver: RouteKeyResolver | None = None,
 ) -> tuple[list[Bus], dict[str, Any]]:
     """Validate and merge vehicles.json + vehicles_info.json + trip_updates.json."""
     if not isinstance(vehicles_payload, dict):
@@ -424,6 +441,7 @@ def parse_live_snapshot(
         max_jump_mps=max_jump_mps,
         stale_fix_seconds=stale_fix_seconds,
         model_resolver=model_resolver,
+        route_resolver=route_resolver,
     )
     meta["feed_timestamp"] = float(fallback_ts)
     return buses, meta
@@ -445,9 +463,11 @@ def _parse_normalized_rows(
     max_jump_mps: float = 40.0,
     stale_fix_seconds: int = 180,
     model_resolver: BusModelResolver | None = None,
+    route_resolver: RouteKeyResolver | None = None,
 ) -> tuple[list[Bus], dict[str, Any]]:
 
     active_model_resolver = model_resolver or BusModelResolver()
+    active_route_resolver = route_resolver or RouteKeyResolver()
     buses: list[Bus] = []
     dropped = 0
     matched_info = 0
@@ -647,18 +667,11 @@ def _parse_normalized_rows(
                 else None
             )
 
-            resolved_no, route_candidates = db_store.resolve_route_candidates(
-                working or info_working or tu_route_id,
-                route_hint=info_route or explicit_route,
+            classified = classifier.classify_detailed(
+                vehicle_no, info, flags, has_route=True
             )
-            resolved_id = route_candidates[0] if route_candidates else None
-            route_no = info_route or explicit_route or resolved_no
-            route_long_name = None
-
-            if resolved_id or route_no:
-                matched_route += 1
-
-            bus_type, tags = classifier.classify(info, flags)
+            bus_type = classified["bus_type"]
+            tags = classified["tags"]
             _inc("service", info.get("service") if isinstance(info, dict) else None)
             _inc("ac", info.get("ac") if isinstance(info, dict) else None)
             _inc("electric", info.get("electric") if isinstance(info, dict) else None)
@@ -668,15 +681,38 @@ def _parse_normalized_rows(
             _inc("flags", flags or "none")
             _inc("bus_type", bus_type.value)
 
+            resolved_no, lookup_long_name, route_candidates, variant_dir = active_route_resolver.resolve(
+                working_id=working or info_working or tu_route_id,
+                route_hint=info_route or explicit_route,
+                bus_type=bus_type,
+                flags=flags,
+                info=info,
+                db_store=db_store,
+            )
+            resolved_id = route_candidates[0] if route_candidates else None
+            route_no = (
+                info_route
+                if (info_route and not looks_like_raw_id(info_route))
+                else explicit_route
+                if (explicit_route and not looks_like_raw_id(explicit_route))
+                else resolved_no
+            )
+            if not route_no or looks_like_raw_id(route_no):
+                route_no = "Route not in timetable"
+            route_long_name = lookup_long_name
+
+            if resolved_id or (route_no and route_no != "Route not in timetable"):
+                matched_route += 1
+
             svc_status = classifier.determine_service_status(
-                info, flags, has_route=bool(route_no or resolved_id)
+                info, flags, has_route=bool(route_no and route_no != "Route not in timetable" or resolved_id)
             )
             in_service = svc_status != ServiceStatus.OUT_OF_SERVICE
             if not in_service:
                 out_of_service_cnt += 1
 
             # Match best candidate route_id + direction + nearest stop using bus coordinates
-            direction_id: int | None = None
+            direction_id: int | None = variant_dir
             ordered_stops: list[dict[str, Any]] = []
             nearest_idx: int | None = None
             if route_candidates:
@@ -731,7 +767,7 @@ def _parse_normalized_rows(
                     upcoming.append(
                         UpcomingStopEta(
                             stop_id=sid,
-                            stop_name=st["stop_name"] if st else sid,
+                            stop_name=sanitize_stop_name(st["stop_name"] if st else None),
                             stop_name_kn=st.get("stop_name_kn") if st else None,
                             stop_sequence=stu.get("stopSequence"),
                             eta_seconds=eta_s,
@@ -745,7 +781,7 @@ def _parse_normalized_rows(
                 if upcoming:
                     eta_label = EtaLabel.LIVE
 
-            # 2) Try vehicles.json row[7] ([stop_seq, eta_sec, ...])
+            # 2) Try vehicles.json row[7] ([stop_seq, eta_sec, ...]) with held-out dwell/congestion calibration
             if not upcoming and len(raw_etas) >= 2 and ordered_stops:
                 seq_map = {st["stop_sequence"]: st for st in ordered_stops}
                 for i in range(0, len(raw_etas) - 1, 2):
@@ -753,9 +789,17 @@ def _parse_normalized_rows(
                     eta_val = raw_etas[i + 1]
                     if not isinstance(seq_val, int) or not isinstance(eta_val, (int, float)):
                         continue
-                    eta_s = int(round(float(eta_val)))
-                    if eta_s < 0 or eta_s > _MAX_VALID_ETA_SEC:
+                    raw_eta_s = int(round(float(eta_val)))
+                    if raw_eta_s < 0 or raw_eta_s > _MAX_VALID_ETA_SEC:
                         continue
+                    # Adjust upstream reclaim row[7] horizon only when > 15s (short <10m under-predicts dwell by ~55-70s;
+                    # >10m slightly over-predicts by ~6%)
+                    if 15 < raw_eta_s < 600:
+                        eta_s = min(_MAX_VALID_ETA_SEC, int(round(raw_eta_s * 1.04 + 55)))
+                    elif raw_eta_s >= 600:
+                        eta_s = max(60, min(_MAX_VALID_ETA_SEC, int(round(raw_eta_s * 0.94))))
+                    else:
+                        eta_s = raw_eta_s
                     st = seq_map.get(seq_val)
                     if st is None and 0 <= seq_val < len(ordered_stops):
                         st = ordered_stops[seq_val]
@@ -798,7 +842,11 @@ def _parse_normalized_rows(
             destination_en, destination_kn = db_store.resolve_destination(
                 trip_id, resolved_id, direction_id, ordered_stops
             )
-            model_id = active_model_resolver.resolve(bus_type, info, flags, vehicle_no)
+            if looks_like_raw_id(destination_en):
+                destination_en = "Not available"
+            model_id, model_verified, model_evidence = active_model_resolver.resolve_with_evidence(
+                bus_type, info, flags, vehicle_no
+            )
 
             next_stop = upcoming[0] if upcoming else None
             nearest_stop = (
@@ -812,6 +860,7 @@ def _parse_normalized_rows(
             buses.append(
                 Bus(
                     vehicle_no=vehicle_no,
+                    plate_formatted=classified["plate_formatted"],
                     route_no=route_no,
                     route_id=resolved_id,
                     route_long_name=route_long_name,
@@ -826,6 +875,12 @@ def _parse_normalized_rows(
                     fix_age_seconds=fix_age_s,
                     stale_fix=(fix_age_s >= stale_fix_seconds),
                     bus_type=bus_type,
+                    type_key=classified["type_key"],
+                    service_family=classified["service_family"],
+                    ac=classified["ac"],
+                    powertrain=classified["powertrain"],
+                    low_floor=classified["low_floor"],
+                    raw_flags=classified["raw_flags"],
                     tags=tags,
                     service_status=svc_status,
                     in_service=in_service,
@@ -843,6 +898,8 @@ def _parse_normalized_rows(
                     destination=destination_en,
                     destination_kn=destination_kn,
                     model_id=model_id,
+                    model_verified=model_verified,
+                    model_evidence=model_evidence,
                 )
             )
         except Exception:
@@ -878,6 +935,7 @@ class LiveFeedPoller:
         classifier: BusTypeClassifier,
         db_store: DatabaseStore,
         model_resolver: BusModelResolver | None = None,
+        route_resolver: RouteKeyResolver | None = None,
         fetcher: FetchJsonFn | None = None,
         eta_logger: EtaAccuracyLogger | None = None,
         history_logger: HistoryLogger | None = None,
@@ -899,6 +957,7 @@ class LiveFeedPoller:
         self.classifier = classifier
         self.db_store = db_store
         self.model_resolver = model_resolver or BusModelResolver()
+        self.route_resolver = route_resolver or RouteKeyResolver()
         self._custom_fetcher = fetcher
         self._eta_logger = eta_logger
         self._history_logger = history_logger
@@ -916,6 +975,14 @@ class LiveFeedPoller:
         self._by_vehicle: dict[str, Bus] = {}
         self._by_route_id: dict[str, list[Bus]] = {}
         self._arrivals_by_stop: dict[str, list[dict[str, Any]]] = {}
+        self._grid_cells: dict[str, list[Bus]] = {}
+        self._compact_by_veh: dict[str, list[Any]] = {}
+        self._compact_city_cache: tuple[int, dict[str, Any], bytes, bytes] | None = None
+        self._http_etag: dict[str, str] = {}
+        self._http_last_modified: dict[str, str] = {}
+        self._http_body_cache: dict[str, Any] = {}
+        self._backoff_until_epoch: float = 0.0
+        self._dynamic_interval_s: float = poll_interval_seconds
 
         self._active_source: str = "reclaim_primary"
         self._source_switches: int = 0
@@ -936,18 +1003,49 @@ class LiveFeedPoller:
 
         self._task: asyncio.Task[None] | None = None
         self._stop_event = asyncio.Event()
+        self._seq_event = asyncio.Event()
         self._poll_lock = asyncio.Lock()
         self._client: httpx.AsyncClient | None = None
 
         self._load_disk_snapshot()
 
+    @staticmethod
+    def grid_cell_for(lon: float, lat: float, cell_deg: float = 0.02) -> str:
+        return f"{int(math.floor(lon / cell_deg))}:{int(math.floor(lat / cell_deg))}"
+
+    @staticmethod
+    def _to_compact_row(b: Bus) -> list[Any]:
+        # [veh, route_no, lat, lon, hdg, spd, type_key, flags, ts, route_id, model_id]
+        st_char = "n" if not b.in_service else ("u" if b.service_status == ServiceStatus.WAITING else "")
+        fl = b.raw_flags or st_char
+        if b.stale_fix and "~" not in fl:
+            fl = f"{fl}~"
+        return [
+            b.vehicle_no,
+            b.route_no or "",
+            b.lat,
+            b.lon,
+            round(b.heading) if b.heading is not None else None,
+            round(b.speed, 1) if b.speed is not None else None,
+            b.type_key or b.bus_type.value,
+            fl,
+            b.fix_timestamp,
+            b.route_id or "",
+            b.model_id or "",
+        ]
+
     def _rebuild_indexes(self, buses: list[Bus]) -> None:
         by_veh: dict[str, Bus] = {}
         by_route: dict[str, list[Bus]] = {}
         by_stop: dict[str, list[dict[str, Any]]] = {}
+        grid_cells: dict[str, list[Bus]] = {}
+        compact_by_veh: dict[str, list[Any]] = {}
 
         for b in buses:
             by_veh[b.vehicle_no.upper()] = b
+            compact_by_veh[b.vehicle_no.upper()] = self._to_compact_row(b)
+            cell = self.grid_cell_for(b.lon, b.lat)
+            grid_cells.setdefault(cell, []).append(b)
             if b.route_id:
                 by_route.setdefault(b.route_id, []).append(b)
             if not b.in_service:
@@ -979,6 +1077,9 @@ class LiveFeedPoller:
         self._by_vehicle = by_veh
         self._by_route_id = by_route
         self._arrivals_by_stop = by_stop
+        self._grid_cells = grid_cells
+        self._compact_by_veh = compact_by_veh
+        self._compact_city_cache = None
 
     def _load_disk_snapshot(self) -> None:
         if not self.snapshot_path.exists():
@@ -987,7 +1088,24 @@ class LiveFeedPoller:
             with open(self.snapshot_path, "r", encoding="utf-8") as f:
                 data = json.load(f)
             saved_at = float(data["saved_at_epoch"])
-            buses = [Bus.model_validate(item) for item in data.get("buses", [])]
+            buses: list[Bus] = []
+            for item in data.get("buses", []):
+                b = Bus.model_validate(item)
+                if not b.plate_formatted:
+                    b.plate_formatted = format_registration_plate(b.vehicle_no)
+                if b.route_no and looks_like_raw_id(b.route_no):
+                    rno, rlong, _cands, _vdir = self.route_resolver.resolve(
+                        working_id=b.route_no,
+                        route_hint=None,
+                        bus_type=b.bus_type,
+                        db_store=self.db,
+                    )
+                    b.route_no = rno
+                    if rlong and not b.route_long_name:
+                        b.route_long_name = rlong
+                if b.destination and looks_like_raw_id(b.destination):
+                    b.destination = "Not available"
+                buses.append(b)
             self._buses = buses
             self._rebuild_indexes(buses)
             self._last_good_epoch = saved_at
@@ -1029,12 +1147,35 @@ class LiveFeedPoller:
         if self._client is None:
             self._client = httpx.AsyncClient(
                 timeout=httpx.Timeout(self.timeout_seconds),
-                headers={"User-Agent": "bmtc-live-tracker/0.2"},
+                headers={
+                    "User-Agent": "bmtc-live-tracker/0.3",
+                    "Accept-Encoding": "gzip, deflate",
+                },
                 follow_redirects=True,
             )
-        resp = await self._client.get(url)
+        req_headers: dict[str, str] = {}
+        if url in self._http_etag:
+            req_headers["If-None-Match"] = self._http_etag[url]
+        if url in self._http_last_modified:
+            req_headers["If-Modified-Since"] = self._http_last_modified[url]
+        resp = await self._client.get(url, headers=req_headers)
+        if resp.status_code == 304 and url in self._http_body_cache:
+            return self._http_body_cache[url]
+        if resp.status_code == 429 or resp.status_code >= 500:
+            self._dynamic_interval_s = max(self.poll_interval_seconds, 10.0)
+            self._backoff_until_epoch = time.time() + self._dynamic_interval_s
+            resp.raise_for_status()
         resp.raise_for_status()
-        return resp.json()
+        self._dynamic_interval_s = self.poll_interval_seconds
+        etag = resp.headers.get("etag")
+        last_mod = resp.headers.get("last-modified")
+        if etag:
+            self._http_etag[url] = etag
+        if last_mod:
+            self._http_last_modified[url] = last_mod
+        parsed = resp.json()
+        self._http_body_cache[url] = parsed
+        return parsed
 
     async def _fetch_with_retry(self, url: str, attempts: int = 3) -> Any:
         last_exc: Exception | None = None
@@ -1072,6 +1213,7 @@ class LiveFeedPoller:
             max_jump_mps=self.max_jump_mps,
             stale_fix_seconds=self.stale_fix_seconds,
             model_resolver=self.model_resolver,
+            route_resolver=self.route_resolver,
         )
         if not buses:
             raise ValueError("GTFS-RT fallback returned 0 valid vehicles")
@@ -1086,27 +1228,39 @@ class LiveFeedPoller:
         now_epoch = time.time()
 
         try:
+            # Fetch info, trip_updates (if configured), and primary vehicles concurrently
+            coros: list[Awaitable[Any]] = [
+                self._fetch_with_retry(self.info_url, attempts=2),
+                self._fetch_with_retry(self.vehicles_url, attempts=2),
+            ]
+            if self.trip_updates_url:
+                coros.append(self._fetch_with_retry(self.trip_updates_url, attempts=2))
+            results = await asyncio.gather(*coros, return_exceptions=True)
+
+            info_res = results[0]
+            vehicles_res = results[1]
+            tu_res = results[2] if len(results) > 2 else None
+
             info_raw: Any = None
-            try:
-                info_raw = await self._fetch_with_retry(self.info_url, attempts=2)
-            except Exception as info_exc:
-                logger.warning("vehicles_info_fetch_failed error=%s", info_exc)
+            if isinstance(info_res, Exception):
+                logger.warning("vehicles_info_fetch_failed error=%s", info_res)
+            else:
+                info_raw = info_res
 
             tu_raw: Any = None
-            if self.trip_updates_url:
-                try:
-                    tu_raw = await self._fetch_with_retry(
-                        self.trip_updates_url, attempts=2
-                    )
-                except Exception as tu_exc:
-                    logger.warning("trip_updates_fetch_failed error=%s", tu_exc)
+            if isinstance(tu_res, Exception):
+                logger.warning("trip_updates_fetch_failed error=%s", tu_res)
+            else:
+                tu_raw = tu_res
 
             primary_reason: str | None = None
             buses: list[Bus] | None = None
             meta: dict[str, Any] | None = None
 
             try:
-                vehicles_raw = await self._fetch_with_retry(self.vehicles_url, attempts=3)
+                if isinstance(vehicles_res, Exception):
+                    raise vehicles_res
+                vehicles_raw = vehicles_res
                 p_buses, p_meta = await asyncio.to_thread(
                     parse_live_snapshot,
                     vehicles_raw,
@@ -1120,6 +1274,7 @@ class LiveFeedPoller:
                     max_jump_mps=self.max_jump_mps,
                     stale_fix_seconds=self.stale_fix_seconds,
                     model_resolver=self.model_resolver,
+                    route_resolver=self.route_resolver,
                 )
                 feed_age_s = max(0.0, now_epoch - float(p_meta.get("feed_timestamp", now_epoch)))
                 if not p_buses:
@@ -1244,6 +1399,10 @@ class LiveFeedPoller:
             f"{age:.1f}" if age is not None else "null",
             err_msg or "none",
         )
+        if ok:
+            old_ev = self._seq_event
+            self._seq_event = asyncio.Event()
+            old_ev.set()
         return ok
 
     def age_seconds(self) -> float | None:
@@ -1391,12 +1550,58 @@ class LiveFeedPoller:
             "credit": self._source_credit,
         }
 
-    def get_bus(self, vehicle_no: str) -> dict[str, Any] | None:
+    def get_bus(
+        self, vehicle_no: str, db_store: GTFSStore | None = None
+    ) -> dict[str, Any] | None:
         bus = self._by_vehicle.get(vehicle_no.strip().upper())
         if bus is None:
             return None
+        also_all: list[dict[str, Any]] = []
+        if bus.route_id or (bus.route_no and bus.route_no != "Route not in timetable"):
+            pool = (
+                self._by_route_id.get(bus.route_id.split("~", 1)[0], [])
+                if bus.route_id
+                else [
+                    b
+                    for b in self._buses
+                    if b.route_no and bus.route_no and b.route_no == bus.route_no
+                ]
+            )
+            for other in pool:
+                if other.vehicle_no == bus.vehicle_no or not other.in_service:
+                    continue
+                eta_min = (
+                    max(0, int(round(other.next_stop_eta_seconds / 60)))
+                    if other.next_stop_eta_seconds is not None
+                    else None
+                )
+                also_all.append(
+                    {
+                        "vehicle_no": other.vehicle_no,
+                        "plate_formatted": other.plate_formatted or other.vehicle_no,
+                        "destination": other.destination or "Not available",
+                        "eta_minutes": eta_min,
+                        "eta_label": other.eta_label.value if other.eta_label else None,
+                        "direction_id": other.direction_id,
+                    }
+                )
+            also_all.sort(
+                key=lambda x: (x["eta_minutes"] is None, x["eta_minutes"] or 9999, x["vehicle_no"])
+            )
+
+        workings: list[dict[str, Any]] = []
+        store = db_store or getattr(self, "db", None)
+        bus_out = bus.model_dump(mode="json")
+        if not bus_out.get("plate_formatted"):
+            bus_out["plate_formatted"] = format_registration_plate(bus.vehicle_no)
+        if store is not None and (bus.route_id or (bus.route_no and bus.route_no != "Route not in timetable")):
+            workings = store.get_route_workings(bus.route_id, bus.route_no)
+
         return {
-            "bus": bus.model_dump(mode="json"),
+            "bus": bus_out,
+            "also_on_route": also_all[:12],
+            "also_on_route_count": len(also_all),
+            "workings_on_service": workings,
             "stale": self.is_stale(),
             "age_seconds": self.age_seconds(),
         }
@@ -1539,13 +1744,181 @@ class LiveFeedPoller:
             "uptime_seconds": round(max(0.0, time.time() - self._started_epoch), 1),
         }
 
+    def get_compact_city_snapshot(
+        self,
+        *,
+        cells: list[str] | None = None,
+        bbox: tuple[float, float, float, float] | None = None,
+        include_out_of_service: bool = False,
+    ) -> dict[str, Any]:
+        """Compact tuple-array snapshot indexed by 0.02-deg spatial grid (<100 KB gzipped citywide)."""
+        if cells is None and bbox is None and not include_out_of_service:
+            cached = self._compact_city_cache
+            if cached is not None and cached[0] == self._snapshot_version:
+                return cached[1]
+
+        pool: list[Bus]
+        if cells:
+            pool = []
+            for cid in cells:
+                pool.extend(self._grid_cells.get(cid, ()))
+        elif bbox is not None:
+            min_lon, min_lat, max_lon, max_lat = bbox
+            gx0 = int(math.floor(min_lon / 0.02))
+            gx1 = int(math.floor(max_lon / 0.02))
+            gy0 = int(math.floor(min_lat / 0.02))
+            gy1 = int(math.floor(max_lat / 0.02))
+            pool = []
+            for gx in range(gx0, gx1 + 1):
+                for gy in range(gy0, gy1 + 1):
+                    for b in self._grid_cells.get(f"{gx}:{gy}", ()):
+                        if min_lon <= b.lon <= max_lon and min_lat <= b.lat <= max_lat:
+                            pool.append(b)
+        else:
+            pool = self._buses
+
+        rnos: list[str] = []
+        rno_idx: dict[str, int] = {}
+        rids: list[str] = []
+        rid_idx: dict[str, int] = {}
+        models_tbl: list[str] = []
+        model_idx: dict[str, int] = {}
+        tkeys: list[str] = []
+        tkey_idx: dict[str, int] = {}
+        rows: list[list[Any]] = []
+        filtered_buses: list[Bus] = []
+        max_ts = 0
+        for b in pool:
+            if b.fix_age_seconds > self.hide_fix_seconds:
+                continue
+            if not include_out_of_service and not b.in_service:
+                continue
+            filtered_buses.append(b)
+            raw_r = self._compact_by_veh.get(b.vehicle_no.upper()) or self._to_compact_row(b)
+            ts_val = int(raw_r[8] or 0)
+            if ts_val > max_ts:
+                max_ts = ts_val
+            rno_s = str(raw_r[1] or "")
+            if rno_s not in rno_idx:
+                rno_idx[rno_s] = len(rnos)
+                rnos.append(rno_s)
+            tk = str(raw_r[6] or "ordinary")
+            if tk not in tkey_idx:
+                tkey_idx[tk] = len(tkeys)
+                tkeys.append(tk)
+            rid_s = str(raw_r[9] or "")
+            if rid_s not in rid_idx:
+                rid_idx[rid_s] = len(rids)
+                rids.append(rid_s)
+            mod_s = str(raw_r[10] or "")
+            if mod_s not in model_idx:
+                model_idx[mod_s] = len(models_tbl)
+                models_tbl.append(mod_s)
+            rows.append([
+                raw_r[0],
+                rno_idx[rno_s],
+                int(round((float(raw_r[2]) - 12.0) * 10000)),
+                int(round((float(raw_r[3]) - 77.0) * 10000)),
+                raw_r[4],
+                raw_r[5],
+                tkey_idx[tk],
+                raw_r[7],
+                ts_val,
+                rid_idx[rid_s],
+                model_idx[mod_s],
+            ])
+
+        ts_base = max_ts if max_ts > 0 else int(time.time())
+        for r in rows:
+            r[8] = int(r[8]) - ts_base if int(r[8]) > 0 else 0
+        rows.sort(key=lambda r: (r[2] // 200, r[3] // 200, r[0]))
+
+        payload = {
+            "v": 2,
+            "seq": self._snapshot_version,
+            "source": self._active_source,
+            "stale": self.is_stale(),
+            "age_s": self.age_seconds(),
+            "total": len(self._buses),
+            "ts_base": ts_base,
+            "ll_scale": 10000,
+            "rnos": rnos,
+            "tkeys": tkeys,
+            "rids": rids,
+            "models": models_tbl,
+            "counts": _compute_filter_counts(filtered_buses),
+            "rows": rows,
+        }
+        if cells is None and bbox is None and not include_out_of_service:
+            raw_b = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+            import gzip as _gz
+
+            self._compact_city_cache = (
+                self._snapshot_version,
+                payload,
+                raw_b,
+                _gz.compress(raw_b, compresslevel=6),
+            )
+        return payload
+
+    def get_compact_city_bytes(self) -> tuple[bytes, bytes]:
+        self.get_compact_city_snapshot()
+        assert self._compact_city_cache is not None
+        return self._compact_city_cache[2], self._compact_city_cache[3]
+
+    def compute_cell_delta(
+        self,
+        prev_rows: dict[str, list[Any]],
+        *,
+        cells: list[str] | None = None,
+        include_out_of_service: bool = False,
+    ) -> tuple[dict[str, Any], dict[str, list[Any]]]:
+        """Compute minimal delta (upsert/remove) inside subscribed grid cells."""
+        snap = self.get_compact_city_snapshot(
+            cells=cells, include_out_of_service=include_out_of_service
+        )
+        rnos = snap.get("rnos") or []
+        tkeys = snap.get("tkeys") or []
+        rids = snap.get("rids") or []
+        models_tbl = snap.get("models") or []
+        ts_base = int(snap.get("ts_base") or 0)
+        cur_rows = {r[0]: r for r in snap["rows"]}
+        upsert = [r for veh, r in cur_rows.items() if prev_rows.get(veh) != r]
+        remove = [veh for veh in prev_rows if veh not in cur_rows]
+        delta = {
+            "v": 2,
+            "seq": self._snapshot_version,
+            "source": snap["source"],
+            "stale": snap["stale"],
+            "age_s": snap["age_s"],
+            "total": snap["total"],
+            "ts_base": ts_base,
+            "ll_scale": snap.get("ll_scale", 10000),
+            "rnos": rnos,
+            "tkeys": tkeys,
+            "rids": rids,
+            "models": models_tbl,
+            "counts": snap["counts"],
+            "upsert": upsert,
+            "remove": remove,
+        }
+        return delta, cur_rows
+
+    async def wait_next_seq(self, last_seq: int, timeout_s: float = 15.0) -> bool:
+        if self._snapshot_version != last_seq:
+            return True
+        try:
+            await asyncio.wait_for(self._seq_event.wait(), timeout=timeout_s)
+            return True
+        except asyncio.TimeoutError:
+            return False
+
     async def _run_loop(self) -> None:
         while not self._stop_event.is_set():
             await self.poll_once()
+            wait_s = max(self.poll_interval_seconds, self._dynamic_interval_s)
             try:
-                await asyncio.wait_for(
-                    self._stop_event.wait(), timeout=self.poll_interval_seconds
-                )
+                await asyncio.wait_for(self._stop_event.wait(), timeout=wait_s)
             except asyncio.TimeoutError:
                 continue
 

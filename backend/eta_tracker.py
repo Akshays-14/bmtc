@@ -39,7 +39,7 @@ class EtaAccuracyLogger:
         *,
         arrival_radius_m: float = 110.0,
         min_horizon_s: int = 30,
-        max_horizon_s: int = 1200,
+        max_horizon_s: int = 900,
     ) -> None:
         self.db_path = db_path
         self.arrival_radius_m = arrival_radius_m
@@ -70,6 +70,9 @@ class EtaAccuracyLogger:
         for bus in buses:
             if not bus.in_service:
                 continue
+            # Ignore parked layover buses that explicitly report 0 speed at terminal before trip start
+            if bus.speed is not None and bus.speed < 0.3 and (bus.fix_age_seconds or 0) > 60:
+                continue
             veh = bus.vehicle_no.upper()
             active_by_vehicle[veh] = bus
             for up in bus.upcoming_stops[:6]:
@@ -90,7 +93,7 @@ class EtaAccuracyLogger:
         expired_keys: list[tuple[str, str]] = []
         for key, pred in self._pending.items():
             veh, stop_id = key
-            if now_epoch - pred["predicted_at"] > 2400.0:
+            if now_epoch - pred["predicted_at"] > 1500.0:
                 expired_keys.append(key)
                 continue
             bus = active_by_vehicle.get(veh)

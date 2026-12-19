@@ -900,6 +900,30 @@ def build_database(gtfs_dir: Path, db_path: Path, tolerance_m: float = 10.0) -> 
     return counts
 
 
+def export_routes_lookup(
+    db_path: Path, out_gz_path: Path, out_plain_path: Path | None = None
+) -> int:
+    """Export compact route_id -> [route_short_name, route_long_name] lookup for serverless fallback."""
+    import gzip
+    import json
+
+    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    try:
+        rows = conn.execute(
+            "SELECT route_id, route_short_name, route_long_name FROM routes"
+        ).fetchall()
+    finally:
+        conn.close()
+    mapping = {r[0]: [r[1] or "", r[2] or ""] for r in rows}
+    raw = json.dumps(mapping, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    out_gz_path.parent.mkdir(parents=True, exist_ok=True)
+    out_gz_path.write_bytes(gzip.compress(raw, compresslevel=9))
+    if out_plain_path is not None:
+        out_plain_path.parent.mkdir(parents=True, exist_ok=True)
+        out_plain_path.write_bytes(raw)
+    return len(mapping)
+
+
 def main() -> None:
     settings = load_settings()
     parser = argparse.ArgumentParser(description="Build BMTC SQLite database from GTFS")
@@ -907,7 +931,14 @@ def main() -> None:
     parser.add_argument("--db-path", type=Path, default=settings.db_path)
     parser.add_argument("--tolerance-m", type=float, default=10.0)
     args = parser.parse_args()
-    build_database(args.gtfs_dir, args.db_path, tolerance_m=args.tolerance_m)
+    counts = build_database(args.gtfs_dir, args.db_path, tolerance_m=args.tolerance_m)
+    if counts.get("routes", 0) >= 50:
+        exported = export_routes_lookup(
+            args.db_path,
+            settings.routes_lookup_path,
+            out_plain_path=settings.frontend_dist_dir.parent / "public" / "assets" / "routes-lookup.json",
+        )
+        print(f"  routes_lookup_exported: {exported:,}")
 
 
 if __name__ == "__main__":

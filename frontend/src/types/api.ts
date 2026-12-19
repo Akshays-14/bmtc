@@ -97,10 +97,42 @@ export interface LiveResponse {
   age_seconds: number | null;
   updated_at: string | null;
   credit: string;
+  source?: string;
+}
+
+export interface VersionResponse {
+  api_version: string;
+  build_hash: string;
+  db_build_hash: string | null;
+  gtfs_date: string | null;
+  db_available: boolean;
+  serverless: boolean;
+  env: string;
+}
+
+export interface BusAlsoOnRouteItem {
+  vehicle_no: string;
+  plate_formatted: string;
+  destination: string;
+  eta_minutes: number | null;
+  eta_label: EtaLabel | null;
+  direction_id: number | null;
+}
+
+export interface BusWorkingItem {
+  route_id: string;
+  route_short_name: string;
+  direction_id: number;
+  variant_name: string;
+  stops_count: number;
+  trips_per_day: number;
 }
 
 export interface BusDetailResponse {
   bus: Bus;
+  also_on_route?: BusAlsoOnRouteItem[];
+  also_on_route_count?: number;
+  workings_on_service?: BusWorkingItem[];
   stale: boolean;
   age_seconds: number | null;
 }
@@ -228,7 +260,20 @@ export interface NextDepartureChip {
   offset_min: number;
   depart_time: string;
   eta_label: EtaLabel;
+  eta_seconds?: number;
   vehicle_no?: string;
+}
+
+export interface BackupOptionItem {
+  kind: "same_route_next" | "alt_route_same_stop" | "nearby_stop_alt";
+  route_no: string;
+  route_id?: string;
+  stop_name: string;
+  depart_time: string;
+  eta_seconds?: number | null;
+  eta_label: EtaLabel;
+  extra_walk_m: number;
+  summary: string;
 }
 
 export interface DirectRouteItem {
@@ -269,6 +314,7 @@ export interface PlanLeg {
   arrive_time: string;
   duration_min: number;
   eta_label?: EtaLabel;
+  reliability_hint?: string;
   fare: FareResponse;
   live_eta: {
     vehicle_no: string;
@@ -289,12 +335,14 @@ export interface PlanOption {
   transfer_walk_m: number;
   dest_walk_m: number;
   eta_label?: EtaLabel;
+  delay_seconds?: number;
   fare: {
     price: number;
     currency: string;
     approximate: boolean;
   };
   legs: PlanLeg[];
+  backups?: BackupOptionItem[];
 }
 
 export interface PlanResponse {

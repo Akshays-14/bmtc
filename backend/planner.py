@@ -792,37 +792,51 @@ class JourneyPlanner:
             leg_dep_s = leg["dep_sec"]
             leg_arr_s = leg["arr_sec"]
             leg_label = "SCHEDULED"
+            live_matches_count = 0
 
-            if leg_idx == 0:
-                if live_poller is not None and not live_poller.is_stale():
-                    arrivals = live_poller.get_live_arrivals_for_stop(b_stop["stop_id"])
-                    for arr in arrivals:
-                        if arr.get("route_no") == pat.route_short_name:
-                            eta_s = int(arr["eta_seconds"])
-                            if 0 <= eta_s <= 3600:
-                                live_eta = {
-                                    "vehicle_no": arr["vehicle_no"],
-                                    "eta_seconds": eta_s,
-                                    "eta_label": arr["eta_label"],
-                                }
-                                next_departures.append(
-                                    {
-                                        "offset_min": max(0, round(eta_s / 60)),
-                                        "depart_time": format_sec_hhmm(target_sec + eta_s),
-                                        "eta_label": arr["eta_label"],
-                                        "vehicle_no": arr["vehicle_no"],
-                                    }
-                                )
-                                leg_label = str(arr["eta_label"])
-                                first_leg_label = leg_label
-                                live_dep_s = target_sec + eta_s
-                                o_walk_s = int(round(cand["origin_walk_m"] / walk_speed_mps))
-                                if live_dep_s >= target_sec + o_walk_s and abs(live_dep_s - leg_dep_s) <= 900:
-                                    live_shift_s = live_dep_s - leg_dep_s
-                                    leg_dep_s = live_dep_s
-                                    leg_arr_s = leg_arr_s + live_shift_s
-                                break
+            if live_poller is not None and not live_poller.is_stale():
+                arrivals = live_poller.get_live_arrivals_for_stop(b_stop["stop_id"])
+                for arr in arrivals:
+                    if arr.get("route_no") != pat.route_short_name:
+                        continue
+                    eta_s = int(arr["eta_seconds"])
+                    if not (0 <= eta_s <= 3600):
+                        continue
+                    live_matches_count += 1
+                    chip = {
+                        "offset_min": max(0, round(eta_s / 60)),
+                        "depart_time": format_sec_hhmm(target_sec + eta_s),
+                        "eta_label": str(arr["eta_label"]),
+                        "eta_seconds": eta_s,
+                        "vehicle_no": arr["vehicle_no"],
+                    }
+                    if len(next_departures) < 3:
+                        next_departures.append(chip)
+                    if live_eta is None and leg_idx == 0:
+                        live_eta = {
+                            "vehicle_no": arr["vehicle_no"],
+                            "eta_seconds": eta_s,
+                            "eta_label": str(arr["eta_label"]),
+                        }
+                        leg_label = str(arr["eta_label"])
+                        first_leg_label = leg_label
+                        live_dep_s = target_sec + eta_s
+                        o_walk_s = int(round(cand["origin_walk_m"] / walk_speed_mps))
+                        if live_dep_s >= target_sec + o_walk_s and abs(live_dep_s - leg_dep_s) <= 900:
+                            live_shift_s = live_dep_s - leg_dep_s
+                            leg_dep_s = live_dep_s
+                            leg_arr_s = leg_arr_s + live_shift_s
+                    elif live_eta is None:
+                        live_eta = {
+                            "vehicle_no": arr["vehicle_no"],
+                            "eta_seconds": eta_s,
+                            "eta_label": str(arr["eta_label"]),
+                        }
+                        leg_label = str(arr["eta_label"])
+                    if len(next_departures) >= 3:
+                        break
 
+            if len(next_departures) < 3:
                 next_trips = self._find_next_trips(
                     pat,
                     leg["board_pos"],
@@ -842,6 +856,15 @@ class JourneyPlanner:
                     )
                     if len(next_departures) >= 3:
                         break
+
+            if live_matches_count >= 2:
+                rel_hint = f"Live GPS tracked ({live_matches_count} approaching)"
+            elif live_matches_count == 1:
+                rel_hint = "Live GPS tracked (1 bus approaching)"
+            elif live_poller is not None and live_poller.is_stale():
+                rel_hint = "Live feed delayed — schedule shown"
+            else:
+                rel_hint = "Timetable only — no approaching live bus"
 
             legs_out.append(
                 {
@@ -869,6 +892,7 @@ class JourneyPlanner:
                     "arrive_time": format_sec_hhmm(leg_arr_s),
                     "duration_min": max(1, round((leg_arr_s - leg_dep_s) / 60)),
                     "eta_label": leg_label,
+                    "reliability_hint": rel_hint,
                     "fare": fare_res,
                     "live_eta": live_eta,
                     "next_departures": next_departures,
@@ -879,8 +903,16 @@ class JourneyPlanner:
         opt_dep_s = cand["depart_sec"] + live_shift_s
         opt_arr_s = cand["arrive_sec"] + live_shift_s
         if len(cand["legs"]) > 1 and live_shift_s > 0:
-            # Keep second leg arrival unshifted unless wait becomes < min_wait
             opt_arr_s = cand["arrive_sec"]
+
+        # Build "If you miss it" backups from first leg board/alight corridor
+        backups = self._build_option_backups(
+            cand=cand,
+            legs_out=legs_out,
+            live_poller=live_poller,
+            active_svcs=active_svcs,
+            target_sec=target_sec,
+        )
 
         return {
             "transfers": cand["transfers"],
@@ -892,10 +924,124 @@ class JourneyPlanner:
             "transfer_walk_m": cand["transfer_walk_m"],
             "dest_walk_m": cand["dest_walk_m"],
             "eta_label": first_leg_label,
+            "delay_seconds": max(0, live_shift_s),
             "fare": {
                 "price": round(total_fare, 2),
                 "currency": "INR",
                 "approximate": any_approx_fare,
             },
             "legs": legs_out,
+            "backups": backups,
         }
+
+    def _build_option_backups(
+        self,
+        *,
+        cand: dict[str, Any],
+        legs_out: list[dict[str, Any]],
+        live_poller: LiveFeedPoller | None,
+        active_svcs: set[str],
+        target_sec: int,
+    ) -> list[dict[str, Any]]:
+        if not cand["legs"] or not legs_out:
+            return []
+        backups: list[dict[str, Any]] = []
+        leg0 = cand["legs"][0]
+        leg0_out = legs_out[0]
+        b_sidx = leg0["board_sidx"]
+        a_sidx = leg0["alight_sidx"]
+        pat0 = self._patterns[leg0["pidx"]]
+
+        # 1) Next departure on the exact same route
+        next_chips = leg0_out.get("next_departures") or []
+        if len(next_chips) >= 2:
+            c2 = next_chips[1]
+            backups.append(
+                {
+                    "kind": "same_route_next",
+                    "route_no": pat0.route_short_name,
+                    "route_id": pat0.route_id,
+                    "stop_name": leg0_out["board_stop"]["stop_name"],
+                    "depart_time": c2["depart_time"],
+                    "eta_seconds": c2.get("eta_seconds"),
+                    "eta_label": c2.get("eta_label", "SCHEDULED"),
+                    "extra_walk_m": 0,
+                    "summary": f"Next {pat0.route_short_name} from same stop",
+                }
+            )
+
+        # 2) Alternative routes serving the exact same board -> alight stop pair
+        seen_routes = {pat0.route_short_name}
+        a_pos_by_pidx = {pidx: a_pos for pidx, a_pos in self._stop_patterns[a_sidx]}
+        for pidx2, b_pos2 in self._stop_patterns[b_sidx]:
+            a_pos2 = a_pos_by_pidx.get(pidx2)
+            if a_pos2 is None or a_pos2 <= b_pos2:
+                continue
+            pat2 = self._patterns[pidx2]
+            if pat2.route_short_name in seen_routes:
+                continue
+            tr2 = self._find_trip(pat2, b_pos2, target_sec + 60, target_sec + 2700, active_svcs)
+            if tr2 is None:
+                continue
+            seen_routes.add(pat2.route_short_name)
+            backups.append(
+                {
+                    "kind": "alt_route_same_stop",
+                    "route_no": pat2.route_short_name,
+                    "route_id": pat2.route_id,
+                    "stop_name": leg0_out["board_stop"]["stop_name"],
+                    "depart_time": format_sec_hhmm(tr2.dep_secs[b_pos2]),
+                    "eta_seconds": max(60, tr2.dep_secs[b_pos2] - target_sec),
+                    "eta_label": "SCHEDULED",
+                    "extra_walk_m": 0,
+                    "summary": f"Alt route {pat2.route_short_name} from same stop",
+                }
+            )
+            if len(backups) >= 3:
+                break
+
+        # 3) Nearby stop alternative (<= 550m walk) reaching destination stop or same corridor earlier
+        nearby_stops = self._stops_within_radius(
+            self._stop_lats[b_sidx], self._stop_lons[b_sidx], 550.0
+        )
+        for nb_sidx, nb_walk_m in nearby_stops[:6]:
+            if nb_sidx == b_sidx or nb_walk_m < 20:
+                continue
+            nb_stop = self.db_store.get_stop_by_idx(nb_sidx)
+            if not nb_stop:
+                continue
+            for pidx3, b_pos3 in self._stop_patterns[nb_sidx]:
+                a_pos3 = a_pos_by_pidx.get(pidx3)
+                if a_pos3 is None or a_pos3 <= b_pos3:
+                    continue
+                pat3 = self._patterns[pidx3]
+                if pat3.route_short_name in seen_routes:
+                    continue
+                tr3 = self._find_trip(
+                    pat3,
+                    b_pos3,
+                    target_sec + int(round(nb_walk_m / 1.2)),
+                    target_sec + 2400,
+                    active_svcs,
+                )
+                if tr3 is None:
+                    continue
+                seen_routes.add(pat3.route_short_name)
+                backups.append(
+                    {
+                        "kind": "nearby_stop_alt",
+                        "route_no": pat3.route_short_name,
+                        "route_id": pat3.route_id,
+                        "stop_name": nb_stop["stop_name"],
+                        "depart_time": format_sec_hhmm(tr3.dep_secs[b_pos3]),
+                        "eta_seconds": max(60, tr3.dep_secs[b_pos3] - target_sec),
+                        "eta_label": "SCHEDULED",
+                        "extra_walk_m": int(round(nb_walk_m)),
+                        "summary": f"{pat3.route_short_name} from {nb_stop['stop_name']} (+{int(round(nb_walk_m))}m walk)",
+                    }
+                )
+                break
+            if len(backups) >= 4:
+                break
+
+        return backups[:4]

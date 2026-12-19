@@ -21,7 +21,7 @@ from typing import Any
 from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -32,7 +32,7 @@ from backend.eta_report import compute_eta_report
 from backend.eta_tracker import EtaAccuracyLogger
 from backend.history_logger import HistoryLogger
 from backend.live_poller import LiveFeedPoller
-from backend.models import BusModelResolver, BusTypeClassifier
+from backend.models import BusModelResolver, BusTypeClassifier, RouteKeyResolver
 from backend.planner import JourneyPlanner
 from backend.security import (
     TokenBucketRateLimiter,
@@ -172,16 +172,21 @@ def create_app(
         max_transfer_wait_s=cfg.planner_max_transfer_wait_s,
         timeout_s=cfg.planner_timeout_s,
     )
-    eta_logger = EtaAccuracyLogger(cfg.eta_log_path)
-    history_logger = HistoryLogger(
-        cfg.history_db_path,
-        sample_seconds=cfg.history_sample_seconds,
-        retention_days=cfg.history_retention_days,
-        max_mb=cfg.history_max_mb,
+    eta_logger = None if cfg.serverless else EtaAccuracyLogger(cfg.eta_log_path)
+    history_logger = (
+        None
+        if cfg.serverless
+        else HistoryLogger(
+            cfg.history_db_path,
+            sample_seconds=cfg.history_sample_seconds,
+            retention_days=cfg.history_retention_days,
+            max_mb=cfg.history_max_mb,
+        )
     )
     alert_manager = AlertManager(webhook_url=cfg.alert_webhook_url)
     active_model_set = "private" if (cfg.model_set == "private" and cfg.env_mode != "production") else "original"
     model_resolver = BusModelResolver(cfg.bus_models_path, model_set=active_model_set)
+    route_resolver = RouteKeyResolver(cfg.routes_lookup_path)
     poller = poller_override or LiveFeedPoller(
         vehicles_url=cfg.live_vehicles_url,
         info_url=cfg.live_info_url,
@@ -193,6 +198,7 @@ def create_app(
         classifier=classifier,
         db_store=db_store,
         model_resolver=model_resolver,
+        route_resolver=route_resolver,
         eta_logger=eta_logger,
         history_logger=history_logger,
         alert_manager=alert_manager,
@@ -285,8 +291,11 @@ def create_app(
             try:
                 if group is not None:
                     fly_ip = hdrs.get(b"fly-client-ip") or hdrs.get(b"cf-connecting-ip")
+                    xff = hdrs.get(b"x-forwarded-for")
                     if fly_ip:
                         client_ip = fly_ip.decode("latin1")
+                    elif xff:
+                        client_ip = xff.decode("latin1").split(",", 1)[0].strip()
                     else:
                         cl = scope.get("client")
                         client_ip = cl[0] if cl else "unknown"
@@ -357,6 +366,22 @@ def create_app(
             headers={"Cache-Control": "no-store"},
         )
 
+    @app.get("/api/version")
+    def version_info() -> JSONResponse:
+        vmeta = db_store.get_version_info()
+        return JSONResponse(
+            content={
+                "api_version": app.version,
+                "build_hash": cfg.build_hash,
+                "db_build_hash": vmeta["db_build_hash"],
+                "gtfs_date": vmeta["gtfs_date"],
+                "db_available": vmeta["db_available"],
+                "serverless": cfg.serverless,
+                "env": cfg.env_mode,
+            },
+            headers={"Cache-Control": "public, max-age=30, s-maxage=30"},
+        )
+
     @app.get("/api/stats")
     async def stats() -> JSONResponse:
         if serverless_poll:
@@ -386,8 +411,8 @@ def create_app(
         )
         poller_en = cfg.enable_poller and poller_override is None
         live_stats = poller.health_info(poller_enabled=poller_en)
-        eta_accuracy = compute_eta_report(cfg.eta_log_path)
-        history_metrics = history_logger.get_metrics()
+        eta_accuracy = compute_eta_report(cfg.eta_log_path) if not cfg.serverless else {"status": "disabled_serverless", "total_observations": 0, "by_label": {}}
+        history_metrics = history_logger.get_metrics() if history_logger is not None else None
         body = {
             "generated_at": datetime.now(_IST).isoformat(timespec="seconds"),
             "build_hash": cfg.build_hash,
@@ -651,7 +676,7 @@ def create_app(
     async def bus_detail(vehicle_no: str) -> JSONResponse:
         if serverless_poll:
             await poller.ensure_fresh()
-        res = poller.get_bus(vehicle_no)
+        res = poller.get_bus(vehicle_no, db_store=db_store)
         if res is None:
             raise HTTPException(status_code=404, detail="Vehicle not currently tracked")
         return JSONResponse(content=res, headers={"Cache-Control": "no-store"})
@@ -903,6 +928,7 @@ def create_app(
             depot=depot,
             selected_vehicle=selected_vehicle,
         )
+        snapshot["source"] = poller._active_source
         raw_bytes = json.dumps(
             snapshot, ensure_ascii=False, separators=(",", ":")
         ).encode("utf-8")
@@ -926,6 +952,132 @@ def create_app(
             media_type="application/json",
             headers={"Cache-Control": "public, max-age=3", "X-Cache": "MISS"},
         )
+
+    @app.get("/api/live/compact")
+    async def live_buses_compact(
+        request: Request,
+        cells: str | None = Query(default=None, max_length=2000),
+        bbox: str | None = Query(default=None),
+        include_out_of_service: bool = Query(default=False),
+    ) -> Response:
+        """Compact array snapshot for fast citywide / cell-grid loading (<100 KB gzipped)."""
+        if serverless_poll:
+            await poller.ensure_fresh()
+        parsed_bbox = _parse_bbox(bbox)
+        cell_list = [c.strip() for c in cells.split(",") if c.strip()][:240] if cells else None
+        accept_gz = "gzip" in (request.headers.get("accept-encoding") or "").lower()
+        if cell_list is None and parsed_bbox is None and not include_out_of_service:
+            raw_bytes, gz_bytes = poller.get_compact_city_bytes()
+        else:
+            payload = poller.get_compact_city_snapshot(
+                cells=cell_list,
+                bbox=parsed_bbox,
+                include_out_of_service=include_out_of_service,
+            )
+            raw_bytes = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+            gz_bytes = gzip.compress(raw_bytes, compresslevel=6)
+        if accept_gz:
+            return Response(
+                content=gz_bytes,
+                media_type="application/json",
+                headers={
+                    "Content-Encoding": "gzip",
+                    "Vary": "Accept-Encoding",
+                    "Cache-Control": "public, max-age=3",
+                },
+            )
+        return Response(
+            content=raw_bytes,
+            media_type="application/json",
+            headers={"Cache-Control": "public, max-age=3"},
+        )
+
+    @app.get("/api/live/stream")
+    async def live_buses_stream(
+        request: Request,
+        cells: str | None = Query(default=None, max_length=2000),
+        include_out_of_service: bool = Query(default=False),
+    ) -> Response:
+        """Push-only live delta stream (SSE) for subscribed 0.02-deg spatial grid cells."""
+        if serverless_poll or not cfg.enable_poller:
+            raise HTTPException(
+                status_code=503,
+                detail="Live delta stream requires always-on backend poller",
+            )
+        cell_list = [c.strip() for c in cells.split(",") if c.strip()][:240] if cells else None
+
+        async def _event_gen():
+            snap = poller.get_compact_city_snapshot(
+                cells=cell_list,
+                include_out_of_service=include_out_of_service,
+            )
+            prev_rows: dict[str, list[Any]] = {r[0]: r for r in snap["rows"]}
+            last_seq = int(snap["seq"])
+            yield f"event: snapshot\ndata: {json.dumps(snap, separators=(',', ':'))}\n\n"
+            while True:
+                if await request.is_disconnected():
+                    break
+                changed = await poller.wait_next_seq(last_seq, timeout_s=15.0)
+                if await request.is_disconnected():
+                    break
+                if not changed:
+                    yield ": keepalive\n\n"
+                    continue
+                delta, prev_rows = poller.compute_cell_delta(
+                    prev_rows,
+                    cells=cell_list,
+                    include_out_of_service=include_out_of_service,
+                )
+                last_seq = int(delta["seq"])
+                yield f"event: delta\ndata: {json.dumps(delta, separators=(',', ':'))}\n\n"
+
+        return StreamingResponse(
+            _event_gen(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "X-Accel-Buffering": "no",
+            },
+        )
+
+    @app.get("/api/live-proxy")
+    async def live_proxy(
+        request: Request,
+        bbox: str | None = Query(default=None, description="minLon,minLat,maxLon,maxLat"),
+        include_out_of_service: bool = Query(default=False),
+        types: str | None = Query(default=None, max_length=120),
+        route: str | None = Query(default=None, max_length=40),
+        depot: str | None = Query(default=None, max_length=40),
+        selected_vehicle: str | None = Query(default=None, max_length=24),
+    ) -> Response:
+        if serverless_poll or not cfg.enable_poller:
+            await poller.ensure_fresh()
+        parsed_bbox = _parse_bbox(bbox)
+        type_list = [t.strip() for t in types.split(",") if t.strip()] if types else None
+        snapshot = poller.get_snapshot(
+            bbox=parsed_bbox,
+            include_out_of_service=include_out_of_service,
+            types=type_list,
+            route=route,
+            depot=depot,
+            selected_vehicle=selected_vehicle,
+        )
+        for bus_obj in snapshot.get("buses", []):
+            bus_obj["source"] = "vercel_proxy"
+        snapshot["source"] = "vercel_proxy"
+        raw_bytes = json.dumps(snapshot, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        accept_gz = "gzip" in (request.headers.get("accept-encoding") or "").lower()
+        hdrs = {
+            "Cache-Control": "public, max-age=2, s-maxage=5, stale-while-revalidate=15, stale-if-error=300",
+            "Vary": "Accept-Encoding",
+        }
+        if accept_gz:
+            return Response(
+                content=gzip.compress(raw_bytes, compresslevel=5),
+                media_type="application/json",
+                headers={**hdrs, "Content-Encoding": "gzip"},
+            )
+        return Response(content=raw_bytes, media_type="application/json", headers=hdrs)
 
     if cfg.env_mode != "production":
         priv_models_dir = cfg.frontend_dist_dir.parent / "public" / "assets" / "models-private"

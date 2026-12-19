@@ -25,5 +25,12 @@ test("check_no_private_assets blocks VITE_MODEL_SET=private and private GLBs in 
   assert.equal(dirFail.ok, false);
   assert.ok(dirFail.errors.length >= 2);
 
+  const lodDist = path.join(tmpRoot, "lod-leaky-dist");
+  fs.mkdirSync(path.join(lodDist, "assets", "models-private-lod"), { recursive: true });
+  fs.writeFileSync(path.join(lodDist, "assets", "models-private-lod", "ordinary-bs4_lod1.glb"), "leak");
+  const lodFail = scanForPrivateAssets({ envModelSet: "original", distDir: lodDist });
+  assert.equal(lodFail.ok, false);
+  assert.ok(lodFail.errors.some((e) => e.includes("models-private-lod")));
+
   fs.rmSync(tmpRoot, { recursive: true, force: true });
 });

@@ -1,6 +1,20 @@
 @font-face {
   font-family: "Fredoka";
   font-style: normal;
+  font-weight: 300;
+  font-display: swap;
+  src: url("/assets/fonts/fredoka-latin-300-normal.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Fredoka";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("/assets/fonts/fredoka-latin-400-normal.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Fredoka";
+  font-style: normal;
   font-weight: 500;
   font-display: swap;
   src: url("/assets/fonts/fredoka-latin-500-normal.woff2") format("woff2");
@@ -11,6 +25,13 @@
   font-weight: 700;
   font-display: swap;
   src: url("/assets/fonts/fredoka-latin-700-normal.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Noto Sans Kannada";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("/assets/fonts/noto-sans-kannada-kannada-400-normal.woff2") format("woff2");
 }
 @font-face {
   font-family: "Noto Sans Kannada";
@@ -28,8 +49,14 @@
 }
 
 :root {
-  /* Typography */
+  /* Typography & Light Theme Weights (unchanged) */
   --font-ui: "Fredoka", "Noto Sans Kannada", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --fw-body: 500;
+  --fw-label: 600;
+  --fw-btn: 600;
+  --fw-strong: 700;
+  --fw-heavy: 800;
+  --fw-num: 700;
 
   /* 8-pt spacing & radius scale */
   --sp-1: 4px;
@@ -52,10 +79,14 @@
   --bg-muted: #f3ede0;
   --text-main: #182133;
   --text-soft: #475569;
+  --text-on-accent: #ffffff;
+  --accent-text: #1d4ed8;
   --ink: #1e293b;
   --ink-muted: #64748b;
   --border: #1e293b;
   --border-w: 2px;
+  --badge-border-w: 1.5px;
+  --badge-shadow: 0 1.5px 0 var(--ink);
   --shadow: 0 4px 0 rgba(30, 41, 59, 0.16), 0 10px 24px rgba(30, 41, 59, 0.12);
   --shadow-sm: 0 2.5px 0 rgba(30, 41, 59, 0.18);
   --shadow-md: var(--shadow);
@@ -81,19 +112,32 @@
 }
 
 [data-theme="dark"] {
+  font-synthesis-weight: none;
+  --fw-body: 300;
+  --fw-label: 400;
+  --fw-btn: 400;
+  --fw-strong: 500;
+  --fw-heavy: 500;
+  --fw-num: 400;
+
   --bg-canvas: #0b1120;
   --bg-surface: #162033;
   --bg-card: #1b273d;
   --bg-muted: #222f47;
-  --text-main: #f8fafc;
+  --text-main: #e2e8f0;
   --text-soft: #cbd5e1;
-  --ink: #64748b;
+  --text-on-accent: #f1f5f9;
+  --accent-text: #93c5fd;
+  --ink: #475569;
   --ink-muted: #94a3b8;
   --border: #475569;
-  --shadow: 0 4px 0 rgba(2, 6, 23, 0.55), 0 10px 24px rgba(2, 6, 23, 0.45);
-  --shadow-sm: 0 2.5px 0 rgba(2, 6, 23, 0.55);
+  --border-w: 2px;
+  --badge-border-w: 1.5px;
+  --badge-shadow: 0 2px 0 #020617;
+  --shadow: 0 4px 0 #020617, 0 10px 22px rgba(2, 6, 23, 0.52);
+  --shadow-sm: 0 3px 0 #020617;
   --shadow-md: var(--shadow);
-  --accent: #2563eb;
+  --accent: #1d4ed8;
   --accent-soft: #1e3a8a;
   --warn-bg: #451a03;
   --warn-text: #fde68a;
@@ -101,4 +145,51 @@
   --info-text: #bae6fd;
   --err-bg: #7f1d1d;
   --err-text: #fecaca;
+}
+
+/* Kannada readability guard in dark theme (step up slightly from 300 to 400) */
+[data-theme="dark"][data-lang="kn"] {
+  --fw-body: 400;
+  --fw-label: 400;
+  --fw-btn: 400;
+  --fw-strong: 500;
+  --fw-heavy: 500;
+  --fw-num: 400;
+}
+
+/* User setting: More -> Dark text weight: Regular */
+[data-theme="dark"][data-dark-weight="regular"] {
+  --fw-body: 400;
+  --fw-label: 400;
+  --fw-btn: 500;
+  --fw-strong: 500;
+  --fw-heavy: 500;
+  --fw-num: 500;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    font-synthesis-weight: none;
+    --fw-body: 300;
+    --fw-label: 400;
+    --fw-btn: 400;
+    --fw-strong: 500;
+    --fw-heavy: 500;
+    --fw-num: 400;
+    --bg-canvas: #0b1120;
+    --bg-surface: #162033;
+    --bg-card: #1b273d;
+    --bg-muted: #222f47;
+    --text-main: #e2e8f0;
+    --text-soft: #cbd5e1;
+    --text-on-accent: #f1f5f9;
+    --accent-text: #93c5fd;
+    --ink: #475569;
+    --border: #475569;
+    --border-w: 2px;
+    --badge-border-w: 1.5px;
+    --badge-shadow: 0 2px 0 #020617;
+    --shadow: 0 4px 0 #020617, 0 10px 22px rgba(2, 6, 23, 0.52);
+    --shadow-sm: 0 3px 0 #020617;
+  }
 }

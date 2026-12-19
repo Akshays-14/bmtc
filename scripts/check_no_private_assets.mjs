@@ -49,9 +49,9 @@ export function scanForPrivateAssets({
     if (!targetDir || !fs.existsSync(targetDir)) continue;
     for (const item of walkFiles(targetDir)) {
       const lower = item.name.toLowerCase();
-      if (item.isDir && lower === "models-private") {
+      if (item.isDir && (lower === "models-private" || lower === "models-private-lod")) {
         errors.push(`Forbidden private directory in ${label}: ${item.full}`);
-      } else if (!item.isDir && PRIVATE_MODEL_FILES.has(lower)) {
+      } else if (!item.isDir && (PRIVATE_MODEL_FILES.has(lower) || lower.includes("_lod"))) {
         errors.push(`Forbidden private GLB in ${label}: ${item.full}`);
       }
     }

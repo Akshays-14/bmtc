@@ -4,10 +4,10 @@ import type { SelectedStop } from "../map/stopsLayer";
 import { isFavoriteRoute, toggleFavoriteRoute } from "../state/storage";
 import type { RouteDetailResponse, RouteLiveResponse } from "../types/api";
 import { BUS_TYPE_META } from "../types/bus";
-import { escapeHtml, etaBadgeHtml } from "./helpers";
+import { cartoonIcon, escapeHtml, etaBadgeHtml } from "./helpers";
 
 export interface RouteSheetCallbacks {
-  onRouteLoaded: (detail: RouteDetailResponse, directionId: number) => void;
+  onRouteLoaded: (detail: RouteDetailResponse, directionId: number, explicitDirection?: boolean) => void;
   onSelectStop: (stop: SelectedStop) => void;
   onClose: () => void;
   onFavoritesChanged: () => void;
@@ -21,6 +21,8 @@ export class RouteSheetController {
   private live: RouteLiveResponse | null = null;
   private activeDir = 0;
   private activeSubTab: "stops" | "timetable" = "stops";
+  private highlightStopId: string | null = null;
+  private visibleRowLimit = 45;
   private abortCtrl: AbortController | null = null;
   private liveTimer: number | null = null;
 
@@ -29,8 +31,10 @@ export class RouteSheetController {
     this.callbacks = callbacks;
   }
 
-  async show(routeId: string): Promise<void> {
+  async show(routeId: string, highlightStopId?: string | null): Promise<void> {
     this.stopTimer();
+    this.highlightStopId = highlightStopId ?? null;
+    this.visibleRowLimit = 45;
     if (this.abortCtrl) this.abortCtrl.abort();
     const ctrl = new AbortController();
     this.abortCtrl = ctrl;
@@ -56,7 +60,7 @@ export class RouteSheetController {
       if (live) {
         this.callbacks.onStaleChange(live.stale, live.age_seconds);
       }
-      this.callbacks.onRouteLoaded(detail, this.activeDir);
+      this.callbacks.onRouteLoaded(detail, this.activeDir, false);
       this.render();
       this.liveTimer = window.setInterval(() => {
         if (!document.hidden && this.detail) {
@@ -142,16 +146,23 @@ export class RouteSheetController {
 
     const variantsHtml =
       d.variants && d.variants.length > 1
-        ? `<div class="variant-row">
-            <label for="route-variant-sel">${escapeHtml(t("route_variants"))}:</label>
-            <select id="route-variant-sel" class="select-input">
+        ? `<div class="variant-pills-wrap">
+            <div class="sub-section-title">${escapeHtml(t("route_variants"))} (${d.variants.length})</div>
+            <div class="variant-pills-row">
               ${d.variants
-                .map(
-                  (v) =>
-                    `<option value="${escapeHtml(v.route_id)}" ${v.route_id === d.route_id ? "selected" : ""}>${escapeHtml(v.route_short_name)} — ${escapeHtml(v.route_long_name)}</option>`
-                )
+                .slice(0, 6)
+                .map((v) => {
+                  const isCur = v.route_id === d.route_id;
+                  const metaHint = isCur && curDir
+                    ? `${curDir.stops.length} stops · ${dirs.reduce((a, x) => a + x.trip_count, 0)}/day`
+                    : v.route_long_name || v.route_short_name;
+                  return `<button type="button" class="variant-pill-card ${isCur ? "is-active" : ""}" data-var-rid="${escapeHtml(v.route_id)}">
+                    <strong>${escapeHtml(v.route_short_name)}</strong>
+                    <span>${escapeHtml(metaHint)}</span>
+                  </button>`;
+                })
                 .join("")}
-            </select>
+            </div>
           </div>`
         : "";
 
@@ -165,9 +176,7 @@ export class RouteSheetController {
       : "";
 
     const stopEtas = this.live?.stop_etas ?? {};
-    const busPositions = (this.live?.bus_positions ?? []).filter(
-      (bp) => bp.direction_id === null || bp.direction_id === undefined || bp.direction_id === this.activeDir
-    );
+    const allBusPositions = this.live?.bus_positions ?? [];
     const dirBunching = (this.live?.bunching_pairs ?? []).filter(
       (bp) => bp.direction_id === null || bp.direction_id === undefined || bp.direction_id === this.activeDir
     );
@@ -181,76 +190,118 @@ export class RouteSheetController {
           )} (${escapeHtml(dirBunching.map((x) => `${x.vehicles[0]}↔${x.vehicles[1]} ${x.distance_m}m`).join(", "))})</div>`
         : "";
 
-    const busAfterStopSeq: Record<number, typeof busPositions> = {};
-    for (const bp of busPositions) {
-      const seqKey = bp.nearest_stop_sequence ?? bp.next_stop_sequence;
-      if (seqKey !== null && seqKey !== undefined) {
-        busAfterStopSeq[seqKey] = busAfterStopSeq[seqKey] || [];
-        busAfterStopSeq[seqKey].push(bp);
-      }
-    }
-
     let contentHtml = "";
     if (this.activeSubTab === "stops") {
-      const stops = curDir?.stops ?? d.stops;
-      contentHtml = `${bunchingHtml}<div class="route-line-diagram">${stops
-        .map((st) => {
-          const eta = stopEtas[st.stop_id];
-          const approaching = busAtStop[st.stop_id];
-          const betweenBuses = busAfterStopSeq[st.stop_sequence] ?? [];
-          const stopsAwayTxt =
-            eta?.stops_away === 1
-              ? t("stop_away_1")
-              : eta?.stops_away && eta.stops_away > 1
-                ? t("stops_away", { n: eta.stops_away })
-                : "";
-          const distTxt =
-            eta?.distance_along_m !== null && eta?.distance_along_m !== undefined
-              ? eta.distance_along_m >= 1000
-                ? `${(eta.distance_along_m / 1000).toFixed(1)} km`
-                : `${eta.distance_along_m} m`
-              : "";
-          const metaSub = [
-            approaching ? `Next bus: ${approaching.join(", ")}` : "",
-            stopsAwayTxt,
-            distTxt,
-          ]
-            .filter(Boolean)
-            .join(" · ");
-          const betweenHtml = betweenBuses
-            .map((bp) => {
-              const color = (BUS_TYPE_META[bp.bus_type] ?? BUS_TYPE_META.unknown).color;
-              return `
-                <div class="rl-bus-marker ${bp.stale_fix ? "is-stale" : ""}">
-                  <span class="rl-bus-dot" style="background:${color}"></span>
-                  <span class="rl-bus-text">&#128652; <strong>${escapeHtml(bp.vehicle_no)}</strong>${bp.next_stop_eta_seconds !== null ? ` (${Math.max(1, Math.round(bp.next_stop_eta_seconds / 60))} min)` : ""}${bp.bunched ? ' <span class="bunch-pill">Bunched</span>' : ""}</span>
-                </div>`;
-            })
-            .join("");
+      const goingDir = dirs[0];
+      const backDir = dirs.length > 1 ? dirs[1] : null;
+      const goingStops = goingDir?.stops ?? d.stops;
+      const backStops = backDir?.stops ?? [];
+      const rowCount = Math.max(goingStops.length, backStops.length);
+      const isLoop =
+        goingStops.length >= 3 &&
+        goingStops[0].stop_id === goingStops[goingStops.length - 1].stop_id;
 
-          return `
-            <div class="rl-node">
-              <div class="rl-rail">
-                <span class="seq-dot">${st.stop_sequence}</span>
-                <span class="rl-stem"></span>
-              </div>
-              <div class="rl-content">
-                <button type="button" class="arrival-row rl-stop-btn" data-stop-idx="${st.stop_sequence}" data-stop-id="${escapeHtml(st.stop_id)}">
-                  <div class="arrival-left">
-                    <div class="arrival-text">
-                      <span class="arrival-dest">${escapeHtml(localizedStopName(st.stop_name, st.stop_name_kn))}</span>
-                      ${metaSub ? `<span class="arrival-sub">${escapeHtml(metaSub)}</span>` : ""}
-                    </div>
-                  </div>
-                  <div class="arrival-right">
-                    ${eta ? etaBadgeHtml(eta.eta_seconds, eta.eta_label) : `<span class="sheet-meta">${liveCount > 0 ? "" : escapeHtml(t("eta_unavailable"))}</span>`}
-                  </div>
-                </button>
-                ${betweenHtml}
-              </div>
-            </div>`;
-        })
-        .join("")}</div>`;
+      // Align COMING BACK stops row-by-row (flipped if reverse order starts from going's destination, else zip index)
+      const backAligned =
+        backStops.length > 0 &&
+        goingStops.length > 0 &&
+        backStops[0].stop_id !== goingStops[0].stop_id
+          ? [...backStops].reverse()
+          : backStops;
+
+      const busMapForDir = (dirId: number) => {
+        const out: Record<number, typeof allBusPositions> = {};
+        for (const bp of allBusPositions) {
+          if (bp.direction_id !== null && bp.direction_id !== undefined && bp.direction_id !== dirId) {
+            continue;
+          }
+          const k = bp.nearest_stop_sequence ?? bp.next_stop_sequence;
+          if (k !== null && k !== undefined) {
+            out[k] = out[k] || [];
+            out[k].push(bp);
+          }
+        }
+        return out;
+      };
+      const goingBusesBySeq = busMapForDir(goingDir?.direction_id ?? 0);
+      const backBusesBySeq = backDir ? busMapForDir(backDir.direction_id) : {};
+
+      const renderCellStop = (
+        st: typeof goingStops[number] | undefined,
+        busesHere: typeof allBusPositions,
+        idx: number,
+        totalLen: number,
+        dirArrow: "▼" | "▲",
+        side: "going" | "back",
+      ): string => {
+        if (!st) return `<div class="trd-cell trd-empty"></div>`;
+        const isTerminal = idx === 0 || idx === totalLen - 1;
+        const isCurStop = Boolean(this.highlightStopId && st.stop_id === this.highlightStopId);
+        const eta = stopEtas[st.stop_id];
+        const busChips = busesHere
+          .slice(0, 3)
+          .map((bp) => {
+            const col = (BUS_TYPE_META[bp.bus_type] ?? BUS_TYPE_META.unknown).color;
+            const etaMin = bp.next_stop_eta_seconds !== null ? `${Math.max(1, Math.round(bp.next_stop_eta_seconds / 60))}m` : "";
+            return `<span class="trd-bus-pill ${bp.stale_fix ? "is-stale" : ""}" style="border-color:${col}">
+              ${cartoonIcon("ic-bus-side", 12)} <span>${dirArrow}</span> <strong>${escapeHtml(bp.vehicle_no.slice(-4))}</strong>${etaMin ? ` <small>${etaMin}</small>` : ""}
+            </span>`;
+          })
+          .join("");
+        return `
+          <div class="trd-cell trd-${side} ${isTerminal ? "is-terminal" : ""} ${isCurStop ? "is-highlighted" : ""}">
+            <button type="button" class="trd-stop-btn" data-stop-id="${escapeHtml(st.stop_id)}" title="${escapeHtml(st.stop_name)}">
+              ${side === "going" ? `<span class="trd-stop-name">${escapeHtml(localizedStopName(st.stop_name, st.stop_name_kn))}</span>` : ""}
+              <span class="trd-rail-col">
+                <span class="trd-dot ${isTerminal ? "is-term" : ""} ${isCurStop ? "is-hl" : ""}">${isTerminal ? (idx === 0 ? "S" : "E") : ""}</span>
+                <span class="trd-line"></span>
+              </span>
+              ${side === "back" ? `<span class="trd-stop-name">${escapeHtml(localizedStopName(st.stop_name, st.stop_name_kn))}</span>` : ""}
+            </button>
+            ${eta ? `<div class="trd-eta-mini">${etaBadgeHtml(eta.eta_seconds, eta.eta_label)}</div>` : ""}
+            ${busChips ? `<div class="trd-bus-row">${busChips}</div>` : ""}
+          </div>
+        `;
+      };
+
+      const renderLimit = Math.min(rowCount, this.visibleRowLimit);
+      const rowsHtml: string[] = [];
+      for (let i = 0; i < renderLimit; i++) {
+        const gs = goingStops[i];
+        const bs = backAligned[i];
+        const gBuses = gs ? goingBusesBySeq[gs.stop_sequence] ?? [] : [];
+        const bBuses = bs ? backBusesBySeq[bs.stop_sequence] ?? [] : [];
+        rowsHtml.push(`
+          <div class="trd-row">
+            ${renderCellStop(gs, gBuses, i, goingStops.length, "▼", "going")}
+            ${backDir ? renderCellStop(bs, bBuses, i, backAligned.length, "▲", "back") : ""}
+          </div>
+        `);
+      }
+
+      const moreStopsBtn =
+        renderLimit < rowCount
+          ? `<button type="button" class="chip-btn full-btn" id="trd-load-more-btn">Show more stops (${rowCount - renderLimit} remaining)</button>`
+          : "";
+
+      const modeHint = !backDir
+        ? `<div class="sheet-meta">${isLoop ? "Loop circular route — single direction diagram" : "One-way service — single direction diagram"}</div>`
+        : "";
+
+      const headerTitle = curDir?.headsign || goingDir?.label || d.route_short_name;
+      contentHtml = `
+        ${bunchingHtml}
+        ${modeHint}
+        <div class="trd-wrap ${backDir ? "is-two-col" : "is-one-col"}">
+          <div class="trd-col-headers">
+            <div class="trd-hdr trd-hdr-going">GOING ▼ <small>(${goingDir?.trip_count ?? 0}/day)</small></div>
+            ${backDir ? `<div class="trd-hdr trd-hdr-back">COMING BACK ▲ <small>(${backDir.trip_count}/day)</small></div>` : ""}
+          </div>
+          <div class="trd-hub-banner">${escapeHtml(headerTitle)}</div>
+          <div class="trd-rows">${rowsHtml.join("")}</div>
+          ${moreStopsBtn}
+        </div>
+      `;
     } else {
       const deps = curDir?.departures ?? [];
       contentHtml = deps.length
@@ -285,7 +336,7 @@ export class RouteSheetController {
         ${summaryHtml}
         <div class="seg-row">
           <button type="button" class="seg-btn ${this.activeSubTab === "stops" ? "is-active" : ""}" data-subtab="stops">${escapeHtml(t("route_stops_tab"))}</button>
-          <button type="button" class="seg-btn ${this.activeSubTab === "timetable" ? "is-active" : ""}" data-subtab="timetable">${escapeHtml(t("route_timetable_tab"))}</button>
+          <button type="button" class="seg-btn ${this.activeSubTab === "timetable" ? "is-active" : ""}" data-subtab="timetable" id="route-timings-toggle">Show route timings</button>
         </div>
         ${contentHtml}
       </div>
@@ -309,17 +360,22 @@ export class RouteSheetController {
       this.render();
     });
 
-    this.el
-      .querySelector<HTMLSelectElement>("#route-variant-sel")
-      ?.addEventListener("change", (e) => {
-        const val = (e.target as HTMLSelectElement).value;
-        if (val) void this.show(val);
+    this.el.querySelectorAll<HTMLElement>("[data-var-rid]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const val = btn.dataset.varRid;
+        if (val) void this.show(val, this.highlightStopId);
       });
+    });
+
+    this.el.querySelector("#trd-load-more-btn")?.addEventListener("click", () => {
+      this.visibleRowLimit += 60;
+      this.render();
+    });
 
     this.el.querySelectorAll<HTMLElement>("[data-dir-id]").forEach((btn) => {
       btn.addEventListener("click", () => {
         this.activeDir = Number(btn.dataset.dirId ?? 0);
-        this.callbacks.onRouteLoaded(d, this.activeDir);
+        this.callbacks.onRouteLoaded(d, this.activeDir, true);
         this.render();
       });
     });
@@ -331,11 +387,11 @@ export class RouteSheetController {
       });
     });
 
-    const curStops = curDir?.stops ?? d.stops;
+    const allDirStops = dirs.flatMap((x) => x.stops);
     this.el.querySelectorAll<HTMLElement>("[data-stop-id]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const sid = btn.dataset.stopId;
-        const found = curStops.find((s) => s.stop_id === sid);
+        const found = allDirStops.find((s) => s.stop_id === sid) || d.stops.find((s) => s.stop_id === sid);
         if (found) {
           this.hide();
           this.callbacks.onSelectStop({

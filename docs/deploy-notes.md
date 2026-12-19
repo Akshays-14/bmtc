@@ -98,9 +98,50 @@ Also tested locally via `docker-compose up --build` ([Dockerfile](../Dockerfile)
 
 ---
 
-## 5. GitHub -> Vercel Deployment (`vercel.json` + `api/index.py`)
-The repository includes root [vercel.json](../vercel.json), [api/index.py](../api/index.py), and [requirements.txt](../requirements.txt) so importing the GitHub repository into Vercel builds and deploys cleanly:
-- **Frontend build**: `cd frontend && npm ci && npm run build` builds `frontend/dist` (`models-private/` is blocked from production output by `scripts/check_no_private_assets.mjs`).
-- **Serverless live fallback**: When `VERCEL=1`, [backend/config.py](../backend/config.py) switches writable paths (`snapshot`, `eta_log`, `history`, logs) to `/tmp/bmtc-live/` and uses on-demand live polling (`LiveFeedPoller.ensure_fresh()`) if no external backend URL is configured.
-- **Standalone Vercel limitation**: Because `data/bmtc.db` (~447 MB) and `gtfs/` (~432 MB) are gitignored (over GitHub's 100 MB file limit) and Vercel functions have an ephemeral `/tmp` limit of 500 MB with no 24/7 background loop, standalone Vercel runs **live bus tracking, vehicle search, fare chart, and helplines**, while `/api/stops` and `/api/search` gracefully degrade without a DB.
-- **Full-Stack Hybrid (Recommended)**: Deploy the backend container (`bmtc.db` + 24/7 poller + planner) on Fly.io/Render/VPS above, set **`VITE_API_BASE_URL=https://your-backend.fly.dev`** in Vercel Environment Variables, and set **`BMTC_CORS_ORIGINS=https://your-project.vercel.app`** on the backend.
+## 5. Recommended Production Split Architecture: Vercel Frontend + Always-On Backend (`1B`)
+
+As proven in [docs/deploy-diagnosis.md](deploy-diagnosis.md), standalone Vercel Serverless cannot host a 426 MB SQLite database or run a 24/7 background live poller. Use the following split architecture:
+
+### Primary Architecture (Implemented)
+- **Frontend (`Vercel`, Mumbai `bom1` CDN)**: Serves Vite PWA assets + `/api/live-proxy` ([api/live_proxy.py](../api/live_proxy.py)) with short CDN caching (`s-maxage=5, stale-while-revalidate=15, stale-if-error=300`) and security/cache headers in [vercel.json](../vercel.json). Builds strictly with `VITE_MODEL_SET=original` and `scripts/check_no_private_assets.mjs`.
+- **Always-On Backend (`Fly.io bom`, Render, or VPS)**: Runs `Dockerfile` + `fly.toml` (`min_machines_running = 1`, `auto_stop_machines = "off"`) with `/data/bmtc.db` on a persistent 2 GB volume, background 10 s live poller, RAPTOR planner, ETA accuracy logger, and bounded `history.db`.
+- **Browser Reliability Chain**: Frontend fetches: `(1)` `VITE_API_BASE/api/live` -> `(2)` Vercel `/api/live-proxy` -> `(3)` CORS-enabled browser direct `reclaim.city/bengaluru/rt/vehicle_positions.json` + `vehicles_info.json` + `/assets/routes-lookup.json` -> `(4)` IndexedDB stale snapshot.
+
+#### Step-by-Step Deployment Commands
+```bash
+# A. Deploy always-on backend on Fly.io (Mumbai bom, ~$7.00/mo: $6.70 VM + $0.30 volume)
+fly launch --no-deploy --copy-config   # uses fly.toml
+fly volumes create bmtc_data --size 2 --region bom
+fly deploy
+fly sftp put data/bmtc.db /data/bmtc.db   # upload 426 MB SQLite DB (or run refresh_gtfs via ssh)
+
+# B. Point Vercel frontend to backend (Vercel Dashboard -> Settings -> Environment Variables)
+# VITE_API_BASE=https://bmtc-live-web.fly.dev
+# VITE_MODEL_SET=original
+# Never expose secrets in VITE_* variables.
+
+# C. Verify live deployment & uptime workflow
+python scripts/smoke_test.py --base-url https://bmtc-live-web.fly.dev --frontend-url https://bmtc-theta.vercel.app
+```
+
+### Documented Alternative: Static-First Vercel Only (No External Backend)
+If zero external server cost ($0/mo Vercel Hobby) is desired:
+1. Build pre-exported static JSON chunks into CDN/R2 (`stops.geojson`, per-route JSON bundles, compact stop search trie/trigram JSON, simplified timetables) and serve `/api/live-proxy` via Vercel edge/serverless.
+2. **What would be lost**: Dynamic 1-transfer RAPTOR journey planner across 76k trips / 2.27M `stop_times`, server-side stage-pair fare lookup over 4.07M rules, live trip-matching/ETA estimation (`eta_log.db`), `history.db` position sampling & feed-uptime alerting, and server rate limiting across all users.
+
+---
+
+## 6. Private Model Repo Hygiene & Uptime Monitoring (`1E.3`, `1E.5`)
+- **Production Safety Guard**: `models-private/` and `models-private-lod/` are listed in `.gitignore`, `.vercelignore`, and `.dockerignore`, and blocked during `npm run build` by [scripts/check_no_private_assets.mjs](../scripts/check_no_private_assets.mjs).
+- **Auditing Git History Before Pushing**: This workspace currently has no `.git/` directory (`NO_LOCAL_GIT_DIR`). Before pushing or cleaning an external GitHub clone, run:
+  ```bash
+  git ls-files "*models-private*"
+  git log --all --stat -- "*models-private*" "*ordinary-bs4*" "*sarige-bs6*" "*vajra-volvo*" "*vayuvajra-ev*" "*tata-ev*" "*astra-switch*"
+  ```
+  If any private GLB ever appeared in git history, purge it before deploying publicly:
+  ```bash
+  pip install git-filter-repo
+  git filter-repo --invert-paths --path-glob "frontend/public/assets/models-private/*" --path-glob "frontend/public/assets/models-private-lod/*" --force
+  git push --force --all
+  ```
+- **Free Uptime Monitoring**: [.github/workflows/uptime-check.yml](../.github/workflows/uptime-check.yml) runs `scripts/smoke_test.py` every 15 minutes against Vercel frontend + backend `/api/health` (optional external ping: BetterStack / UptimeRobot free HTTP monitor hitting `/api/health`).

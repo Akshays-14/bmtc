@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import argparse
 import sqlite3
+import zlib
 from pathlib import Path
 from typing import Any
 
 from backend.config import load_settings
 from backend.eta_report import compute_eta_report
-from backend.history_logger import HistoryLogger
+from backend.history_logger import HistoryLogger, _POINT_STRUCT
 
 
 def compute_history_report(
@@ -49,34 +50,81 @@ def compute_history_report(
             """
         ).fetchall()
 
-        max_ts_row = conn.execute("SELECT MAX(recorded_at) AS m FROM position_history").fetchone()
-        newest_ts = int(max_ts_row["m"]) if (max_ts_row and max_ts_row["m"] is not None) else 0
         silent_vehicles: list[dict[str, Any]] = []
-        if newest_ts > 0:
-            cutoff_recent = newest_ts - 4 * 3600
-            silent_before = newest_ts - (silent_minutes * 60)
-            s_rows = conn.execute(
-                """
-                SELECT vehicle_no,
-                       MAX(route_no) AS route_no,
-                       MAX(recorded_at) AS last_seen
-                FROM position_history
-                WHERE recorded_at >= ? AND in_service = 1
-                GROUP BY vehicle_no
-                HAVING MAX(recorded_at) < ?
-                ORDER BY last_seen DESC
-                LIMIT 50
-                """,
-                (cutoff_recent, silent_before),
-            ).fetchall()
-            silent_vehicles = [
-                {
-                    "vehicle_no": r["vehicle_no"],
-                    "route_no": r["route_no"],
-                    "silent_minutes": round((newest_ts - int(r["last_seen"])) / 60.0, 1),
+        has_chunks = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='position_chunks'"
+        ).fetchone()
+        if has_chunks:
+            max_ts_row = conn.execute("SELECT MAX(max_ts) AS m FROM position_chunks").fetchone()
+            newest_ts = int(max_ts_row["m"]) if (max_ts_row and max_ts_row["m"] is not None) else 0
+            if newest_ts > 0:
+                cutoff_recent = newest_ts - 4 * 3600
+                silent_before = newest_ts - (silent_minutes * 60)
+                veh_map = {
+                    int(r[0]): str(r[1])
+                    for r in conn.execute("SELECT id, vehicle_no FROM dim_vehicles")
                 }
-                for r in s_rows
-            ]
+                rt_map = {
+                    int(r[0]): str(r[1])
+                    for r in conn.execute("SELECT id, route_no FROM dim_routes")
+                }
+                last_seen_by_vid: dict[int, tuple[int, int]] = {}
+                for row in conn.execute(
+                    "SELECT max_ts, payload FROM position_chunks WHERE max_ts >= ? ORDER BY max_ts ASC",
+                    (cutoff_recent,),
+                ):
+                    cts = int(row["max_ts"])
+                    raw = zlib.decompress(row["payload"])
+                    for vid, rid, _lat, _lon, _spd in _POINT_STRUCT.iter_unpack(raw):
+                        prev = last_seen_by_vid.get(vid)
+                        if prev is None or cts >= prev[0]:
+                            last_seen_by_vid[vid] = (cts, rid)
+                silent_pairs = [
+                    (cts, vid, rid)
+                    for vid, (cts, rid) in last_seen_by_vid.items()
+                    if cts < silent_before
+                ]
+                silent_pairs.sort(reverse=True)
+                for cts, vid, rid in silent_pairs[:50]:
+                    silent_vehicles.append(
+                        {
+                            "vehicle_no": veh_map.get(vid, str(vid)),
+                            "route_no": rt_map.get(rid) or None,
+                            "silent_minutes": round((newest_ts - cts) / 60.0, 1),
+                        }
+                    )
+        else:
+            has_legacy = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='position_history'"
+            ).fetchone()
+            if has_legacy:
+                max_ts_row = conn.execute("SELECT MAX(recorded_at) AS m FROM position_history").fetchone()
+                newest_ts = int(max_ts_row["m"]) if (max_ts_row and max_ts_row["m"] is not None) else 0
+                if newest_ts > 0:
+                    cutoff_recent = newest_ts - 4 * 3600
+                    silent_before = newest_ts - (silent_minutes * 60)
+                    s_rows = conn.execute(
+                        """
+                        SELECT vehicle_no,
+                               MAX(route_no) AS route_no,
+                               MAX(recorded_at) AS last_seen
+                        FROM position_history
+                        WHERE recorded_at >= ? AND in_service = 1
+                        GROUP BY vehicle_no
+                        HAVING MAX(recorded_at) < ?
+                        ORDER BY last_seen DESC
+                        LIMIT 50
+                        """,
+                        (cutoff_recent, silent_before),
+                    ).fetchall()
+                    silent_vehicles = [
+                        {
+                            "vehicle_no": r["vehicle_no"],
+                            "route_no": r["route_no"],
+                            "silent_minutes": round((newest_ts - int(r["last_seen"])) / 60.0, 1),
+                        }
+                        for r in s_rows
+                    ]
 
     report: dict[str, Any] = {
         "status": "ok",

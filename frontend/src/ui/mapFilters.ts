@@ -14,14 +14,13 @@ export interface FilterChipDef {
 }
 
 const CATEGORY_CHIPS: FilterChipDef[] = [
+  { id: "regular", labelKey: "Regular", color: BUS_TYPE_META.ordinary.color },
+  { id: "vajra", labelKey: "bus_vajra", color: BUS_TYPE_META.vajra.color },
+  { id: "express", labelKey: "Express", color: "#0284c7" },
+  { id: "vayu_vajra", labelKey: "bus_vayu_vajra", color: BUS_TYPE_META.vayu_vajra.color },
+  { id: "feeder", labelKey: "bus_feeder", color: BUS_TYPE_META.feeder.color },
   { id: "ac", labelKey: "filter_ac", color: BUS_TYPE_META.ac_volvo.color },
   { id: "non_ac", labelKey: "filter_non_ac", color: BUS_TYPE_META.ordinary.color },
-  { id: "ordinary", labelKey: "bus_ordinary", color: BUS_TYPE_META.ordinary.color },
-  { id: "vajra", labelKey: "bus_vajra", color: BUS_TYPE_META.vajra.color },
-  { id: "vayu_vajra", labelKey: "bus_vayu_vajra", color: BUS_TYPE_META.vayu_vajra.color },
-  { id: "electric", labelKey: "bus_electric", color: BUS_TYPE_META.electric.color },
-  { id: "low_floor", labelKey: "bus_low_floor", color: BUS_TYPE_META.low_floor.color },
-  { id: "feeder", labelKey: "bus_feeder", color: BUS_TYPE_META.feeder.color },
 ];
 
 export class MapFiltersController {
@@ -94,6 +93,8 @@ export class MapFiltersController {
   }
 
   private chipLabel(def: FilterChipDef): string {
+    if (def.id === "regular") return "Regular";
+    if (def.id === "express") return "Express";
     if (def.id === "ac") return t("filter_ac");
     if (def.id === "non_ac") return t("filter_non_ac");
     const meta = (BUS_TYPE_META as Record<string, { label: string; label_kn?: string }>)[def.id];
@@ -108,7 +109,28 @@ export class MapFiltersController {
     const hasCounts = Object.keys(this.counts).length > 0;
     const allCount = this.counts.all;
 
-    const visibleChips = CATEGORY_CHIPS.filter((c) => {
+    // Compact live summary bar: Regular n · Vajra (AC) n · Express n · Filters
+    const summaryDefs: Array<{ id: string; label: string; dot: string }> = [
+      { id: "regular", label: "Regular", dot: BUS_TYPE_META.ordinary.color },
+      { id: "vajra", label: "Vajra (AC)", dot: BUS_TYPE_META.vajra.color },
+      { id: "express", label: "Express", dot: "#0284c7" },
+    ];
+    const summaryParts = summaryDefs
+      .filter((d) => !hasCounts || (this.counts[d.id] ?? 0) > 0 || activeSet.has(d.id))
+      .map((d) => {
+        const cnt = this.counts[d.id];
+        const active = activeSet.has(d.id);
+        return `
+          <button type="button" class="filter-chip ${active ? "is-active" : ""}" data-filter-type="${d.id}">
+            <span class="fc-dot" style="background:${d.dot}"></span>
+            <span>${d.label}</span>
+            ${cnt !== undefined ? `<span class="fc-cnt">${cnt.toLocaleString()}</span>` : ""}
+          </button>
+        `;
+      });
+
+    const visibleExtraChips = CATEGORY_CHIPS.filter((c) => {
+      if (["regular", "vajra", "express"].includes(c.id)) return false;
       if (activeSet.has(c.id)) return true;
       if (!hasCounts) return false;
       return (this.counts[c.id] ?? 0) > 0;
@@ -116,11 +138,24 @@ export class MapFiltersController {
 
     const allBtnHtml = `
       <button type="button" class="filter-chip ${activeSet.size === 0 ? "is-active" : ""}" data-filter-type="all">
-        ${t("filter_all")}${allCount !== undefined ? ` <span class="fc-cnt">${allCount}</span>` : ""}
+        ${t("filter_all")}${allCount !== undefined ? ` <span class="fc-cnt">${allCount.toLocaleString()}</span>` : ""}
       </button>
     `;
 
-    const chipsHtml = visibleChips
+    const filtersBtnActive =
+      this.showExtraControls ||
+      Boolean(this.state.routeQuery.trim()) ||
+      Boolean(this.state.depot.trim()) ||
+      !this.state.inServiceOnly ||
+      Array.from(activeSet).some((x) => !["regular", "vajra", "express"].includes(x));
+
+    const filtersToggleHtml = `
+      <button type="button" class="filter-chip ${filtersBtnActive ? "is-active-soft" : ""}" id="filter-route-toggle" aria-expanded="${this.showExtraControls}">
+        <span>&#9776; Filters${this.state.routeQuery.trim() ? `: ${this.state.routeQuery.trim()}` : ""}</span>
+      </button>
+    `;
+
+    const extraChipsHtml = visibleExtraChips
       .map((c) => {
         const cnt = this.counts[c.id];
         const active = activeSet.has(c.id);
@@ -128,7 +163,7 @@ export class MapFiltersController {
           <button type="button" class="filter-chip ${active ? "is-active" : ""}" data-filter-type="${c.id}">
             ${c.color ? `<span class="fc-dot" style="background:${c.color}"></span>` : ""}
             <span>${this.chipLabel(c)}</span>
-            ${cnt !== undefined ? `<span class="fc-cnt">${cnt}</span>` : ""}
+            ${cnt !== undefined ? `<span class="fc-cnt">${cnt.toLocaleString()}</span>` : ""}
           </button>
         `;
       })
@@ -140,46 +175,45 @@ export class MapFiltersController {
       </button>
     `;
 
-    const routeBtnActive = this.showExtraControls || Boolean(this.state.routeQuery.trim()) || Boolean(this.state.depot.trim());
-    const routeToggleHtml = `
-      <button type="button" class="filter-chip ${routeBtnActive ? "is-active-soft" : ""}" id="filter-route-toggle">
-        ${t("filter_route_btn")}${this.state.routeQuery.trim() ? `: ${this.state.routeQuery.trim()}` : ""}
-      </button>
-    `;
+    const electricAvail = (this.counts.electric ?? 0) > 0;
+    const lowFloorAvail = (this.counts.low_floor ?? 0) > 0;
 
-    const hasFeedMissingTypes =
-      hasCounts &&
-      (this.counts.electric ?? 0) === 0 &&
-      (this.counts.low_floor ?? 0) === 0;
-
-    const extraRowHtml = this.showExtraControls
-      ? `<div class="filter-extra-row">
-          <input id="filter-route-inp" class="filter-mini-inp" type="search" value="${this.state.routeQuery.replaceAll('"', "&quot;")}" placeholder="${t("filter_route_ph")}" aria-label="${t("filter_route_ph")}" />
-          ${
-            this.depots.length > 0
-              ? `<select id="filter-depot-sel" class="filter-mini-inp" aria-label="${t("filter_all_depots")}">
-                  <option value="">${t("filter_all_depots")}</option>
-                  ${this.depots
-                    .map(
-                      (d) =>
-                        `<option value="${d.replaceAll('"', "&quot;")}" ${this.state.depot === d ? "selected" : ""}>${d}</option>`
-                    )
-                    .join("")}
-                </select>`
-              : ""
-          }
-          ${hasFeedMissingTypes ? `<span class="sheet-meta filter-note-pill">${t("filter_unavailable_feed")}</span>` : ""}
+    const extraDrawerHtml = this.showExtraControls
+      ? `<div class="filter-drawer-card">
+          <div class="filter-scroll-row">
+            ${extraChipsHtml}
+            ${inSvcHtml}
+          </div>
+          <div class="filter-unavailable-row">
+            <span class="filter-unavail-chip">${electricAvail ? `Electric: ${this.counts.electric}` : "Electric: not available from the feed"}</span>
+            <span class="filter-unavail-chip">${lowFloorAvail ? `Low floor: ${this.counts.low_floor}` : "Low floor: not available from the feed"}</span>
+          </div>
+          <div class="filter-extra-row">
+            <input id="filter-route-inp" class="filter-mini-inp" type="search" value="${this.state.routeQuery.replaceAll('"', "&quot;")}" placeholder="${t("filter_route_ph")}" aria-label="${t("filter_route_ph")}" />
+            ${
+              this.depots.length > 0
+                ? `<select id="filter-depot-sel" class="filter-mini-inp" aria-label="${t("filter_all_depots")}">
+                    <option value="">${t("filter_all_depots")}</option>
+                    ${this.depots
+                      .map(
+                        (d) =>
+                          `<option value="${d.replaceAll('"', "&quot;")}" ${this.state.depot === d ? "selected" : ""}>${d}</option>`
+                      )
+                      .join("")}
+                  </select>`
+                : ""
+            }
+          </div>
         </div>`
       : "";
 
     this.barEl.innerHTML = `
-      <div class="filter-scroll-row">
+      <div class="filter-scroll-row counts-pill-row">
         ${allBtnHtml}
-        ${chipsHtml}
-        ${inSvcHtml}
-        ${routeToggleHtml}
+        ${summaryParts.join("")}
+        ${filtersToggleHtml}
       </div>
-      ${extraRowHtml}
+      ${extraDrawerHtml}
     `;
 
     this.barEl.querySelectorAll<HTMLElement>("[data-filter-type]").forEach((btn) => {

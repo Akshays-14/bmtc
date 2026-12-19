@@ -4,6 +4,8 @@ Mobile-first web application for exploring Bengaluru (BMTC) bus stops, routes, t
 
 Live data is sourced server-side from [reclaim.city](https://maps.reclaim.city/bmtc/) (`vehicles.json` + `vehicles_info.json` + `rt/trip_updates.json`) and merged with static GTFS data compiled into SQLite (`bmtc.db`).
 
+> **Upstream Polling Load Note**: Default server polling runs every **5 s** (`BMTC_POLL_INTERVAL_SECONDS=5`), honouring `ETag`/`Last-Modified`, HTTP `gzip`, and automatic `10 s` backoff on `429`/`5xx`, pushing only changed spatial-grid deltas to connected clients over `/api/live/stream`. Please credit **reclaim.city** prominently in all UI views and coordinate with reclaim.city before scaling production deployments.
+
 ### Phase 2 Additions
 - **Full Static GTFS**: Imports `fare_attributes.txt`, `fare_rules.txt` (4.07M rules in compact `WITHOUT ROWID` lookup), `translations.txt` (97.5% Kannada stop names), `calendar.txt` (weekday/Saturday/Sunday/holiday), post-midnight `>24:00:00` seconds, and precomputed RAPTOR `planner_patterns`/`planner_trips` tables.
 - **Live Merge & ETAs**: Merges `vehicles.json` + `vehicles_info.json` + `rt/trip_updates.json` + static shapes/timetables; labels arrivals as `LIVE`, `ESTIMATED`, or `SCHEDULED`; hides out-of-service buses on the map.
@@ -151,11 +153,11 @@ docker run -p 8000:8000 -v $(pwd)/data:/data bmtc-live
 ```
 
 ### Deploy Options (with automatic HTTPS)
-- **Vercel (from GitHub — Two Modes)**:
-  1. Push the repo to GitHub (`data/`, `gtfs/`, and `frontend/public/assets/models-private/` stay ignored via `.gitignore`; only `models-original/` is pushed).
-  2. Import the GitHub repo in Vercel (uses root [vercel.json](vercel.json), [api/index.py](api/index.py), and [requirements.txt](requirements.txt)):
-     - **Standalone 1-Click Mode (Live Bus Map)**: Leave env vars empty. Vercel serves the Vite PWA + 3D/Cartoon map and runs `api/index.py` serverless for on-demand live BMTC buses (`reclaim.city`), vehicle search, helplines, and fare chart. *(Because the `447 MB` static GTFS SQLite DB `bmtc.db` is not in git and exceeds ephemeral `/tmp` budgets, stop search, timetables, and trip planning require a backend host below.)*
-     - **Recommended Hybrid Full-Stack Mode (All Features)**: Deploy `Dockerfile` + `bmtc.db` to Fly.io/Render/VPS (`docs/deploy-notes.md`), then set **`VITE_API_BASE_URL=https://your-backend.fly.dev`** in Vercel Project Environment Variables and redeploy (`BMTC_CORS_ORIGINS=https://your-app.vercel.app` on the backend).
+- **Production Safety Guard (`VITE_MODEL_SET`)**: Public builds (`npm run build`, Vercel, Docker) enforce `VITE_MODEL_SET=original` and run `scripts/check_no_private_assets.mjs` to fail if any `models-private/` or `models-private-lod/` assets exist in `dist/`. Never commit secrets in `VITE_*` variables.
+- **Deploy Modes**:
+  - **Recommended Hybrid (Full Features)**: Always-on backend (`fly.toml` + `Dockerfile` + `/data/bmtc.db` on Fly.io `bom` ~$7/mo) + Vercel frontend ([vercel.json](vercel.json), `bom1`) with `VITE_API_BASE=https://your-backend.fly.dev` and `BMTC_CORS_ORIGINS=https://your-app.vercel.app`.
+  - **Standalone Vercel Live Proxy**: Even without an external backend, Vercel serves `api/live_proxy.py` (`/api/live-proxy` with 5s CDN cache) + browser direct CORS fallback (`reclaim.city/rt/*`) + IndexedDB stale cache (`docs/deploy-notes.md`), using `shared/routes_lookup.json.gz` so route numbers never show raw IDs.
+  - **Free Uptime Checks**: [.github/workflows/uptime-check.yml](.github/workflows/uptime-check.yml) checks HTML, `/api/health`, `/api/live-proxy`, and scans for raw ID leaks every 15 minutes (`python scripts/smoke_test.py`).
 - **Fly.io**:
   1. `fly launch --no-deploy` (uses `Dockerfile`, internal port `8000`, health check `/api/health`).
   2. Create a persistent volume for `bmtc.db`: `fly volumes create bmtc_data --size 2 --region bom` and mount at `/data` in `fly.toml`.

@@ -1,10 +1,11 @@
 import { fetchBusDetail } from "../api/client";
 import { APP_CONFIG } from "../config";
 import { getLang, localizedStopName, t } from "../i18n";
-import { resolveDestinationLabel } from "../map/bus3dUtils";
+import { formatPlateText, resolveDestinationLabel } from "../map/bus3dUtils";
 import { getWatchedBus, pushRecentBus, setWatchedBus } from "../state/storage";
 import type { BusDetailResponse } from "../types/api";
-import { busTypeBadgeHtml, escapeHtml, etaBadgeHtml } from "./helpers";
+import { BUS_TYPE_META } from "../types/bus";
+import { escapeHtml, etaBadgeHtml } from "./helpers";
 
 export interface BusSheetCallbacks {
   onOpenRoute: (routeId: string) => void;
@@ -83,7 +84,6 @@ export class BusSheetController {
         ? `${Math.round(b.speed * 3.6)} km/h`
         : t("bus_not_available");
     const ageS = b.fix_age_seconds ?? 0;
-    const updatedAgo = t("last_updated_ago", { s: ageS });
 
     const tagsHtml = (b.tags || [])
       .map((tg) => `<span class="tag-chip">${escapeHtml(tg)}</span>`)
@@ -128,28 +128,101 @@ export class BusSheetController {
     const isAlertArmed = isWatching && (watched?.alert_stops_threshold ?? 0) > 0;
 
     const destLabel = resolveDestinationLabel(b, getLang());
+    const plateLabel = b.plate_formatted || formatPlateText(b.vehicle_no);
+    const gpsMin = Math.floor(ageS / 60);
+    const gpsAgoLabel =
+      gpsMin <= 0 ? (ageS <= 20 ? "GPS just now" : `GPS ${ageS}s ago`) : `GPS ${gpsMin} min ago`;
+    const typeMeta = BUS_TYPE_META[b.bus_type] ?? BUS_TYPE_META.unknown;
+    const statusWord =
+      b.service_status === "waiting"
+        ? "Waiting at terminus"
+        : b.service_status === "out_of_service"
+          ? "Not in passenger service"
+          : "In service";
+    const acWord = b.ac ? "AC" : "Non-AC";
+    const rawFlagsDisplay = b.raw_flags || "none";
+    const busColor = typeMeta.color || "#2563eb";
+    const alsoList = res.also_on_route ?? [];
+    const alsoCount = res.also_on_route_count ?? alsoList.length;
+    const workings = res.workings_on_service ?? [];
+
+    const alsoHtml =
+      alsoList.length > 0
+        ? `
+          <div class="sub-section-title">ALSO ON THIS ROUTE (${alsoCount})</div>
+          <div class="also-route-strip">
+            ${alsoList
+              .map(
+                (o) => `
+              <button type="button" class="also-bus-card" data-also-veh="${escapeHtml(o.vehicle_no)}">
+                <div class="also-bus-top"><strong>${escapeHtml(o.vehicle_no)}</strong>${o.eta_minutes !== null && o.eta_minutes !== undefined ? `<span class="also-eta">${o.eta_minutes} min</span>` : ""}</div>
+                <div class="also-bus-dest">-> ${escapeHtml(o.destination || "On route")}</div>
+              </button>`
+              )
+              .join("")}
+          </div>`
+        : "";
+
+    const workingsHtml =
+      workings.length > 0
+        ? `
+          <div class="sub-section-title">${workings.length} WORKINGS ON THIS SERVICE</div>
+          <div class="workings-list">
+            ${workings
+              .map(
+                (w) => `
+              <button type="button" class="working-row" data-work-rid="${escapeHtml(w.route_id)}" data-work-dir="${w.direction_id}">
+                <span class="working-name">${escapeHtml(w.variant_name)}</span>
+                <span class="working-meta">${w.stops_count} stops · ${w.trips_per_day}/day</span>
+              </button>`
+              )
+              .join("")}
+          </div>`
+        : "";
 
     this.el.innerHTML = `
       <div class="sheet-header">
         <div class="sheet-title-wrap">
           <div class="bus-title-row">
-            <h2>${escapeHtml(b.vehicle_no)}</h2>
             ${b.route_no ? `<span class="route-badge">${escapeHtml(b.route_no)}</span>` : ""}
-            ${busTypeBadgeHtml(b.bus_type)}
-            ${b.stale_fix ? `<span class="tag-chip tag-warn">${escapeHtml(t("stale_gps"))}</span>` : ""}
+            <span class="bus-dest-arrow">-&gt; ${escapeHtml(destLabel)}</span>
           </div>
-          <p class="sheet-meta">${escapeHtml(t("bus_destination"))}: <strong>${escapeHtml(destLabel)}</strong></p>
-          ${b.route_long_name ? `<p class="sheet-meta">${escapeHtml(b.route_long_name)}</p>` : ""}
+          <div class="bus-plate-row">
+            <span class="plate-badge">${escapeHtml(plateLabel)}</span>
+            <span class="gps-age-pill ${b.stale_fix ? "tag-warn" : ""}">${escapeHtml(gpsAgoLabel)}</span>
+          </div>
         </div>
         <button type="button" class="icon-btn" id="bus-close-btn">&#10005;</button>
       </div>
       <div class="sheet-body sheet-scroll">
-        <div class="meta-grid">
-          <span>${escapeHtml(t("bus_speed"))}: <strong>${escapeHtml(speedStr)}</strong></span>
-          <span><strong>${escapeHtml(updatedAgo)}</strong></span>
-          ${b.depot ? `<span>Depot: <strong>${escapeHtml(b.depot)}</strong></span>` : ""}
+        <div class="bus-model-hero">
+          <svg class="bus-hero-svg" viewBox="0 0 120 48" width="96" height="38" aria-hidden="true">
+            <rect x="6" y="8" width="108" height="28" rx="6" fill="${escapeHtml(busColor)}" stroke="#0f172a" stroke-width="2.5"/>
+            <rect x="14" y="13" width="22" height="10" rx="2" fill="#dbeafe" stroke="#0f172a" stroke-width="1.5"/>
+            <rect x="40" y="13" width="22" height="10" rx="2" fill="#dbeafe" stroke="#0f172a" stroke-width="1.5"/>
+            <rect x="66" y="13" width="22" height="10" rx="2" fill="#dbeafe" stroke="#0f172a" stroke-width="1.5"/>
+            <rect x="92" y="13" width="16" height="14" rx="2" fill="#bfdbfe" stroke="#0f172a" stroke-width="1.5"/>
+            <circle cx="30" cy="37" r="6" fill="#1e293b" stroke="#cbd5e1" stroke-width="2"/>
+            <circle cx="90" cy="37" r="6" fill="#1e293b" stroke="#cbd5e1" stroke-width="2"/>
+          </svg>
+          <div class="bus-hero-info">
+            <div><strong>${escapeHtml(typeMeta.label)}</strong> · ${escapeHtml(acWord)} · ${escapeHtml(statusWord)}</div>
+            <div class="sheet-meta">${escapeHtml(t("bus_illustrative_model"))}${b.model_id ? ` · ${escapeHtml(b.model_id)}` : ""}${b.model_verified ? " (verified rule)" : ""}</div>
+            <div class="sheet-meta">${escapeHtml(t("bus_speed"))}: <strong>${escapeHtml(speedStr)}</strong>${b.depot ? ` · Depot: <strong>${escapeHtml(b.depot)}</strong>` : ""}</div>
+          </div>
         </div>
-        <div class="sheet-meta">${escapeHtml(t("bus_illustrative_model"))}${b.model_id ? ` · ${escapeHtml(b.model_id)}` : ""}</div>
+
+        <details class="why-type-box">
+          <summary>Why this type? (flags &amp; fields)</summary>
+          <div class="why-type-grid">
+            <span>Service family: <strong>${escapeHtml(b.service_family || "regular")}</strong></span>
+            <span>Powertrain: <strong>${escapeHtml(b.powertrain || "not marked")}</strong></span>
+            <span>Low floor: <strong>${escapeHtml(b.low_floor || "not marked")}</strong></span>
+            <span>Raw flags: <code>${escapeHtml(rawFlagsDisplay)}</code></span>
+            <span>Model rule: <strong>${escapeHtml(b.model_evidence || "service_default")}</strong></span>
+          </div>
+        </details>
+
         ${tagsHtml ? `<div class="tags-row">${tagsHtml}</div>` : ""}
         <div class="seg-row seg-wrap">
           <button type="button" class="seg-btn ${tracking ? "is-active" : ""}" id="bus-track-btn">
@@ -171,6 +244,8 @@ export class BusSheetController {
           }
         </div>
         ${APP_CONFIG.enableArrivalAlerts && isAlertArmed ? `<div class="sheet-meta">${escapeHtml(t("alert_privacy_note"))}</div>` : ""}
+        ${alsoHtml}
+        ${workingsHtml}
         <div class="sub-section-title">${escapeHtml(t("bus_next_stops"))}</div>
         <div class="arrivals-list">${upcomingHtml}</div>
       </div>
@@ -243,6 +318,21 @@ export class BusSheetController {
         this.hide();
         this.callbacks.onOpenRoute(b.route_id);
       }
+    });
+    this.el.querySelectorAll<HTMLElement>("[data-also-veh]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const veh = btn.dataset.alsoVeh;
+        if (veh) void this.show(veh);
+      });
+    });
+    this.el.querySelectorAll<HTMLElement>("[data-work-rid]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const rid = btn.dataset.workRid;
+        if (rid) {
+          this.hide();
+          this.callbacks.onOpenRoute(rid);
+        }
+      });
     });
   }
 }

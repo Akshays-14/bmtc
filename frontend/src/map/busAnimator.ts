@@ -4,6 +4,7 @@ import type { MapFilterState } from "../state/storage";
 import type { Bus, BusType } from "../types/bus";
 import type { Bus3DCustomLayer } from "./bus3dLayer";
 import { busMatchesFilter, updateBusLayerData } from "./busLayer";
+import { evaluateFocusBus, type FocusModeState } from "./focusFilter";
 
 interface TrackState {
   startLat: number;
@@ -12,7 +13,64 @@ interface TrackState {
   targetLon: number;
   startTime: number;
   durationMs: number;
+  shapeProgress: number;
   bus: Bus;
+}
+
+function projectAlongPolylineM(
+  coords: [number, number][],
+  lat: number,
+  lon: number,
+): { segIdx: number; t: number; cumDistM: number; totalDistM: number } | null {
+  if (coords.length < 2) return null;
+  const cosLat = Math.cos((lat * Math.PI) / 180);
+  let bestDist2 = Infinity;
+  let bestSeg = 0;
+  let bestT = 0;
+  let bestCum = 0;
+  let runCum = 0;
+  for (let i = 0; i < coords.length - 1; i++) {
+    const [lon1, lat1] = coords[i];
+    const [lon2, lat2] = coords[i + 1];
+    const dx = (lon2 - lon1) * 111320 * cosLat;
+    const dy = (lat2 - lat1) * 111320;
+    const segLen2 = dx * dx + dy * dy;
+    const segLen = Math.sqrt(segLen2);
+    const px = (lon - lon1) * 111320 * cosLat;
+    const py = (lat - lat1) * 111320;
+    const t = segLen2 > 1e-3 ? Math.max(0, Math.min(1, (px * dx + py * dy) / segLen2)) : 0;
+    const cx = px - t * dx;
+    const cy = py - t * dy;
+    const d2 = cx * cx + cy * cy;
+    if (d2 < bestDist2) {
+      bestDist2 = d2;
+      bestSeg = i;
+      bestT = t;
+      bestCum = runCum + t * segLen;
+    }
+    runCum += segLen;
+  }
+  return { segIdx: bestSeg, t: bestT, cumDistM: bestCum, totalDistM: runCum };
+}
+
+function samplePolylineAtDist(
+  coords: [number, number][],
+  targetDistM: number,
+): [number, number] | null {
+  if (coords.length < 2) return null;
+  const cosLat = Math.cos((coords[0][1] * Math.PI) / 180);
+  let run = 0;
+  for (let i = 0; i < coords.length - 1; i++) {
+    const [lon1, lat1] = coords[i];
+    const [lon2, lat2] = coords[i + 1];
+    const segLen = Math.hypot((lon2 - lon1) * 111320 * cosLat, (lat2 - lat1) * 111320);
+    if (run + segLen >= targetDistM && segLen > 0) {
+      const f = (targetDistM - run) / segLen;
+      return [lon1 + (lon2 - lon1) * f, lat1 + (lat2 - lat1) * f];
+    }
+    run += segLen;
+  }
+  return coords[coords.length - 1];
 }
 
 function approxDistM(lat1: number, lon1: number, lat2: number, lon2: number): number {
@@ -34,13 +92,44 @@ export class BusAnimator {
   private paused = false;
   private reduceMotion = false;
   private benchActive = false;
+  private last2DGeoJsonMs = 0;
   private layer3d: Bus3DCustomLayer | null = null;
   private getFiltersFn: (() => MapFilterState) | null = null;
   private selectedVehicleNo: string | null = null;
   private dotFallbackVehicles: ReadonlySet<string> = new Set();
+  private routeShapes = new Map<string, [number, number][]>();
+  private fpsSamples: number[] = [];
+  private focusMode: FocusModeState = { kind: "none" };
 
   constructor(map: MapLibreMap) {
     this.map = map;
+  }
+
+  setFocusMode(focus: FocusModeState): void {
+    this.focusMode = focus;
+    this.last2DGeoJsonMs = 0;
+    if (this.tracks.size > 0 && !this.benchActive) {
+      this.drawFrame(performance.now());
+    }
+  }
+
+  setRouteShapeCoords(routeId: string, coords: [number, number][]): void {
+    if (routeId && coords.length >= 2) {
+      this.routeShapes.set(routeId.split("~")[0], coords);
+    }
+  }
+
+  getPerfMetrics(): { fps: number; drawCalls: number; busesLoaded: number } {
+    const avgMs =
+      this.fpsSamples.length > 0
+        ? this.fpsSamples.reduce((a, b) => a + b, 0) / this.fpsSamples.length
+        : 0;
+    const stats = this.layer3d?.getStats();
+    return {
+      fps: avgMs > 0 ? Math.round(1000 / avgMs) : 0,
+      drawCalls: stats?.active ? stats.drawCalls : 3,
+      busesLoaded: this.tracks.size,
+    };
   }
 
   attach3DLayer(
@@ -74,6 +163,8 @@ export class BusAnimator {
     for (const bus of buses) {
       seen.add(bus.vehicle_no);
       const prev = this.tracks.get(bus.vehicle_no);
+      const shape = bus.route_id ? this.routeShapes.get(bus.route_id.split("~")[0]) : undefined;
+      const newProj = shape ? projectAlongPolylineM(shape, bus.lat, bus.lon) : null;
       if (!prev) {
         this.tracks.set(bus.vehicle_no, {
           startLat: bus.lat,
@@ -82,8 +173,15 @@ export class BusAnimator {
           targetLon: bus.lon,
           startTime: nowMs,
           durationMs: interpWindow,
+          shapeProgress: newProj?.cumDistM ?? 0,
           bus,
         });
+        continue;
+      }
+
+      // Guard against backwards snap along shape (small GPS jitter backwards ignored)
+      if (newProj && prev.shapeProgress > 0 && newProj.cumDistM < prev.shapeProgress && prev.shapeProgress - newProj.cumDistM < 80) {
+        prev.bus = { ...bus, lat: prev.targetLat, lon: prev.targetLon };
         continue;
       }
 
@@ -108,6 +206,7 @@ export class BusAnimator {
         prev.targetLat = bus.lat;
         prev.targetLon = bus.lon;
         prev.startTime = nowMs;
+        if (newProj) prev.shapeProgress = newProj.cumDistM;
         prev.bus = bus;
       } else {
         prev.startLat = curLat;
@@ -116,6 +215,7 @@ export class BusAnimator {
         prev.targetLon = bus.lon;
         prev.startTime = nowMs;
         prev.durationMs = interpWindow;
+        if (newProj) prev.shapeProgress = Math.max(prev.shapeProgress, newProj.cumDistM);
         prev.bus = bus;
       }
     }
@@ -170,10 +270,40 @@ export class BusAnimator {
     for (const tr of this.tracks.values()) {
       const elapsed = Math.max(0, nowMs - tr.startTime);
       const frac = tr.durationMs > 0 ? Math.min(1, elapsed / tr.durationMs) : 1;
-      const lat = tr.startLat + (tr.targetLat - tr.startLat) * frac;
-      const lon = tr.startLon + (tr.targetLon - tr.startLon) * frac;
+      let lat = tr.startLat + (tr.targetLat - tr.startLat) * frac;
+      let lon = tr.startLon + (tr.targetLon - tr.startLon) * frac;
+
+      // Dead-reckoning forward coast between fixes (never backwards, never stale, <= 12s coast)
+      const spd = tr.bus.speed ?? 0;
+      const drSec = Math.min(12, Math.max(0, (elapsed - tr.durationMs) / 1000));
+      if (
+        !this.reduceMotion &&
+        !tr.bus.stale_fix &&
+        tr.bus.in_service !== false &&
+        drSec > 0 &&
+        spd >= 1.5 &&
+        spd <= 25
+      ) {
+        const advM = spd * drSec;
+        const shape = tr.bus.route_id
+          ? this.routeShapes.get(tr.bus.route_id.split("~")[0])
+          : undefined;
+        if (shape && tr.shapeProgress > 0) {
+          const pos = samplePolylineAtDist(shape, tr.shapeProgress + advM);
+          if (pos) {
+            lon = pos[0];
+            lat = pos[1];
+          }
+        } else if (tr.bus.heading !== null && tr.bus.heading !== undefined) {
+          const rad = (tr.bus.heading * Math.PI) / 180;
+          const cosLat = Math.cos((lat * Math.PI) / 180);
+          lat += (Math.cos(rad) * advM) / 111320;
+          lon += (Math.sin(rad) * advM) / (111320 * cosLat);
+        }
+      }
+
       out.push(
-        frac < 1 && (lat !== tr.bus.lat || lon !== tr.bus.lon)
+        lat !== tr.bus.lat || lon !== tr.bus.lon
           ? { ...tr.bus, lat, lon }
           : tr.bus
       );
@@ -184,13 +314,27 @@ export class BusAnimator {
       const flt = this.getFiltersFn();
       buses3dInput = out.filter((b) => busMatchesFilter(b, flt));
     }
+    if (this.focusMode.kind !== "none" && !this.focusMode.showAllBuses) {
+      const selUpper = this.selectedVehicleNo?.toUpperCase() ?? null;
+      buses3dInput = buses3dInput.filter(
+        (b) =>
+          evaluateFocusBus(b, this.focusMode).focusMatch ||
+          (selUpper !== null && b.vehicle_no.toUpperCase() === selUpper),
+      );
+    }
     this.layer3d?.setBuses(buses3dInput);
     const stats3d = this.layer3d?.getStats();
-    updateBusLayerData(this.map, out, {
-      is3DActive: Boolean(stats3d?.active),
-      dotFallbackVehicles: this.dotFallbackVehicles,
-      selectedVehicleNo: this.selectedVehicleNo,
-    });
+    const is3d = Boolean(stats3d?.active);
+    const throttleMs = is3d || out.length > 800 ? 180 : 0;
+    if (nowMs - this.last2DGeoJsonMs >= throttleMs) {
+      this.last2DGeoJsonMs = nowMs;
+      updateBusLayerData(this.map, out, {
+        is3DActive: is3d,
+        dotFallbackVehicles: this.dotFallbackVehicles,
+        selectedVehicleNo: this.selectedVehicleNo,
+        focusMode: this.focusMode,
+      });
+    }
   }
 
   private ensureLoop(): void {
@@ -199,16 +343,20 @@ export class BusAnimator {
       this.rafId = null;
       if (this.paused || this.benchActive) return;
       if (ts - this.lastDrawMs >= this.frameIntervalMs) {
+        if (this.lastDrawMs > 0) {
+          this.fpsSamples.push(ts - this.lastDrawMs);
+          if (this.fpsSamples.length > 30) this.fpsSamples.shift();
+        }
         this.lastDrawMs = ts;
         this.drawFrame(ts);
       }
-      // Keep animating while any track still has motion remaining
+      // Keep animating while interpolating or alive for dead-reckoning (paused on reducedMotion)
       const now = performance.now();
       let anyMoving = false;
       for (const tr of this.tracks.values()) {
         if (
-          now - tr.startTime < tr.durationMs &&
-          (tr.startLat !== tr.targetLat || tr.startLon !== tr.targetLon)
+          now - tr.startTime < tr.durationMs + 12000 &&
+          (!tr.bus.stale_fix && ((tr.bus.speed ?? 0) >= 1.5 || tr.startLat !== tr.targetLat || tr.startLon !== tr.targetLon))
         ) {
           anyMoving = true;
           break;
@@ -234,6 +382,9 @@ export class BusAnimator {
     original_3d: number;
     capped_dots: number;
     draw_calls: number;
+    tris_on_screen: number;
+    lod_counts: { lod0: number; lod1: number; lod2: number };
+    perf_profile: { avg_geojson_ms: number; avg_3d_set_ms: number; avg_3d_render_ms: number };
     lod: string;
     model_set: string;
     model_kb: number;
@@ -283,6 +434,10 @@ export class BusAnimator {
     }
 
     let frames = 0;
+    let totalGeoMs = 0;
+    let geoUpdates = 0;
+    let totalSet3dMs = 0;
+    let lastGeoBenchMs = -1000;
     const t0 = performance.now();
     await new Promise<void>((resolve) => {
       const tick = (now: number) => {
@@ -290,13 +445,23 @@ export class BusAnimator {
           synthetic[i].lat += (i % 2 === 0 ? 1 : -1) * 0.00001;
           synthetic[i].lon += (i % 3 === 0 ? 1 : -1) * 0.00001;
         }
+        const s0 = performance.now();
         this.layer3d?.setBuses(synthetic);
-        const s3 = this.layer3d?.getStats();
-        updateBusLayerData(this.map, synthetic, {
-          is3DActive: Boolean(s3?.active),
-          dotFallbackVehicles: this.dotFallbackVehicles,
-          selectedVehicleNo: this.selectedVehicleNo,
-        });
+        totalSet3dMs += performance.now() - s0;
+
+        // Throttle 2D GeoJSON source re-clustering/symbol-layout while 3D layer renders every frame
+        if (now - lastGeoBenchMs >= 200) {
+          lastGeoBenchMs = now;
+          const g0 = performance.now();
+          const s3 = this.layer3d?.getStats();
+          updateBusLayerData(this.map, synthetic, {
+            is3DActive: Boolean(s3?.active),
+            dotFallbackVehicles: this.dotFallbackVehicles,
+            selectedVehicleNo: this.selectedVehicleNo,
+          });
+          totalGeoMs += performance.now() - g0;
+          geoUpdates += 1;
+        }
         frames++;
         if (now - t0 < durationMs) {
           requestAnimationFrame(tick);
@@ -310,6 +475,7 @@ export class BusAnimator {
     const stats3d = this.layer3d?.getStats();
     this.layer3d?.setBenchMode(false);
     this.benchActive = false;
+    this.last2DGeoJsonMs = 0;
     this.drawFrame(performance.now());
     return {
       count,
@@ -321,6 +487,13 @@ export class BusAnimator {
       original_3d: stats3d?.originalInstancedCount ?? 0,
       capped_dots: stats3d?.cappedDotCount ?? 0,
       draw_calls: stats3d?.drawCalls ?? 0,
+      tris_on_screen: stats3d?.trianglesOnScreen ?? 0,
+      lod_counts: stats3d?.lodCounts ?? { lod0: 0, lod1: 0, lod2: 0 },
+      perf_profile: {
+        avg_geojson_ms: Number((totalGeoMs / Math.max(1, geoUpdates)).toFixed(2)),
+        avg_3d_set_ms: Number((totalSet3dMs / Math.max(1, frames)).toFixed(2)),
+        avg_3d_render_ms: Number((stats3d?.avgRenderMs ?? 0).toFixed(2)),
+      },
       lod: stats3d?.lod ?? "dots",
       model_set: stats3d?.modelSet ?? "original",
       model_kb: Number(((stats3d?.modelBytes ?? 0) / 1024).toFixed(1)),

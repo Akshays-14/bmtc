@@ -6,6 +6,7 @@ import {
 } from "../api/client";
 import { APP_CONFIG } from "../config";
 import { formatEtaText, localizedStopName, t } from "../i18n";
+import { evaluatePlanDelayAndRerank } from "../map/focusFilter";
 import { getLastUserCoords } from "../map/userLocation";
 import {
   getFavoriteStops,
@@ -32,7 +33,7 @@ import {
 } from "./helpers";
 
 export interface PlanSheetCallbacks {
-  onShowOptionOnMap: (option: PlanOption) => void;
+  onShowOptionOnMap: (option: PlanOption, legIdx?: number) => void;
   onStartMapPick: (which: "from" | "to") => void;
   onRequestLocation: (cb: (coords: { lat: number; lon: number }) => void) => void;
   onOpenFare: (fromStop: StopSearchItem, toStop: StopSearchItem) => void;
@@ -62,6 +63,8 @@ export class PlanSheetController {
   private expandedStepsIdx: number | null = null;
   private lastResult: PlanResponse | null = null;
   private lastDirect: DirectRoutesResponse | null = null;
+  private baselineFirstEtaSec: number | null = null;
+  private delayAlertMsg: string | null = null;
   private abortCtrl: AbortController | null = null;
 
   constructor(callbacks: PlanSheetCallbacks) {
@@ -594,8 +597,16 @@ export class PlanSheetController {
       this.expandedStepsIdx = null;
       this.lastDirect = directRes;
       if (directRes) this.renderDirect(directRes);
-      this.lastResult = res;
-      this.renderResults(res);
+      this.baselineFirstEtaSec = res.options[0]?.legs[0]?.live_eta?.eta_seconds ?? null;
+      const evalInit = evaluatePlanDelayAndRerank(
+        res.options,
+        this.baselineFirstEtaSec,
+        this.baselineFirstEtaSec,
+        300,
+      );
+      this.delayAlertMsg = evalInit.betterOptionBanner;
+      this.lastResult = { ...res, options: evalInit.options };
+      this.renderResults(this.lastResult);
     } catch (err) {
       if (err instanceof DOMException && err.name === "AbortError") return;
       if (resultsEl) {
@@ -657,6 +668,14 @@ export class PlanSheetController {
     const noteHtml = res.note
       ? `<div class="banner banner-warn">${escapeHtml(res.note)}</div>`
       : "";
+    const delayBannerHtml = this.delayAlertMsg
+      ? `<div class="banner banner-warn">
+          <span>${escapeHtml(this.delayAlertMsg)}</span>
+          <button type="button" class="act-pill act-pill-primary" id="plan-replan-here-btn">Replan from here</button>
+        </div>`
+      : `<div class="plan-replan-bar">
+          <button type="button" class="chip-btn" id="plan-replan-here-btn">Replan from here</button>
+        </div>`;
 
     const cardsHtml = res.options
       .map((opt, idx) => {
@@ -676,6 +695,9 @@ export class PlanSheetController {
             const countdown = leg.live_eta
               ? `<span class="eta-countdown">${cartoonIcon("ic-clock", 12)} ${escapeHtml(formatEtaText(leg.live_eta.eta_seconds))}</span>`
               : "";
+            const relHintHtml = leg.reliability_hint
+              ? `<div class="leg-rel-hint">${escapeHtml(leg.reliability_hint)}</div>`
+              : "";
             return `
           <div class="plan-leg">
             <div class="plan-leg-top">
@@ -690,10 +712,31 @@ export class PlanSheetController {
               &rarr;
               ${escapeHtml(localizedStopName(leg.alight_stop.stop_name, leg.alight_stop.stop_name_kn))} (${escapeHtml(leg.arrive_time)})
             </div>
-            ${depsHtml ? `<div class="next-deps-row"><span>${escapeHtml(t("plan_next_deps"))}:</span>${depsHtml}</div>` : ""}
+            ${relHintHtml}
+            ${depsHtml ? `<div class="next-deps-row"><span>${escapeHtml(t("plan_next_deps"))} (next 3):</span>${depsHtml}</div>` : ""}
           </div>`;
           })
           .join("");
+
+        const backupsList = opt.backups ?? [];
+        const backupsHtml =
+          backupsList.length > 0
+            ? `<details class="miss-backup-box" ${idx === 0 ? "open" : ""}>
+                <summary>If you miss it (${backupsList.length} backup${backupsList.length > 1 ? "s" : ""})</summary>
+                <div class="miss-backup-list">
+                  ${backupsList
+                    .map(
+                      (bk) => `
+                    <div class="miss-backup-row">
+                      <span class="route-badge">${escapeHtml(bk.route_no)}</span>
+                      <span class="miss-bk-text">${escapeHtml(bk.summary)} · <strong>${escapeHtml(bk.depart_time)}</strong>${bk.extra_walk_m > 0 ? ` (+${bk.extra_walk_m}m walk)` : ""}</span>
+                      <span class="eta-pill ${bk.eta_label === "LIVE" ? "eta-live" : "eta-sched"}">${escapeHtml(bk.eta_label)}</span>
+                    </div>`
+                    )
+                    .join("")}
+                </div>
+              </details>`
+            : "";
 
         const isStepsOpen = this.expandedStepsIdx === idx;
         const stepsRows: string[] = [];
@@ -706,7 +749,7 @@ export class PlanSheetController {
           }
           opt.legs.forEach((leg, lIdx) => {
             stepsRows.push(
-              `<button type="button" class="step-item" data-step-lat="${leg.board_stop.lat}" data-step-lon="${leg.board_stop.lon}" data-step-lbl="${escapeHtml(leg.route_no)}">${cartoonIcon("ic-bus-side", 14)} Board ${escapeHtml(leg.route_no)} at ${escapeHtml(localizedStopName(leg.board_stop.stop_name, leg.board_stop.stop_name_kn))} (${escapeHtml(leg.depart_time)}, ${leg.num_stops} stops) [${escapeHtml(leg.eta_label || "SCHEDULED")}]</button>`
+              `<button type="button" class="step-item" data-step-lat="${leg.board_stop.lat}" data-step-lon="${leg.board_stop.lon}" data-step-lbl="${escapeHtml(leg.route_no)}" data-step-opt="${idx}" data-step-leg="${lIdx}">${cartoonIcon("ic-bus-side", 14)} Board ${escapeHtml(leg.route_no)} at ${escapeHtml(localizedStopName(leg.board_stop.stop_name, leg.board_stop.stop_name_kn))} (${escapeHtml(leg.depart_time)}, ${leg.num_stops} stops) [${escapeHtml(leg.eta_label || "SCHEDULED")}]</button>`
             );
             stepsRows.push(
               `<button type="button" class="step-item" data-step-lat="${leg.alight_stop.lat}" data-step-lon="${leg.alight_stop.lon}" data-step-lbl="${escapeHtml(leg.alight_stop.stop_name)}">${cartoonIcon("ic-to-pin", 14)} Alight at ${escapeHtml(localizedStopName(leg.alight_stop.stop_name, leg.alight_stop.stop_name_kn))} (${escapeHtml(leg.arrive_time)})</button>`
@@ -746,6 +789,7 @@ export class PlanSheetController {
             <span>${cartoonIcon("ic-walk", 13)} ${escapeHtml(t("plan_walk", { m: opt.walk_m }))}</span>
           </div>
           <div class="plan-legs">${legsHtml}</div>
+          ${backupsHtml}
           ${stepsHtml}
           <div class="stop-actions-row">
             <button type="button" class="act-pill act-pill-primary" data-opt-preview="${idx}">Map</button>
@@ -757,7 +801,29 @@ export class PlanSheetController {
       })
       .join("");
 
-    resultsEl.innerHTML = `${noteHtml}<div class="plan-options-list">${cardsHtml}</div>`;
+    resultsEl.innerHTML = `${noteHtml}${delayBannerHtml}<div class="plan-options-list">${cardsHtml}</div>`;
+
+    resultsEl.querySelector("#plan-replan-here-btn")?.addEventListener("click", () => {
+      const gps = getLastUserCoords();
+      const firstBoard = res.options[0]?.legs[0]?.board_stop;
+      if (gps) {
+        this.fromVal = {
+          label: t("plan_my_loc"),
+          ref: `${gps.lat.toFixed(5)},${gps.lon.toFixed(5)}`,
+          stopObj: null,
+        };
+      } else if (firstBoard) {
+        this.fromVal = {
+          label: localizedStopName(firstBoard.stop_name, firstBoard.stop_name_kn),
+          ref: firstBoard.stop_id,
+          stopObj: firstBoard,
+        };
+      }
+      this.baselineFirstEtaSec = null;
+      this.delayAlertMsg = null;
+      this.render();
+      void this.runPlan();
+    });
 
     const openOption = (idx: number) => {
       const opt = res.options[idx];
@@ -792,6 +858,14 @@ export class PlanSheetController {
     resultsEl.querySelectorAll<HTMLElement>("[data-step-lat]").forEach((btn) => {
       btn.addEventListener("click", (e) => {
         e.stopPropagation();
+        const optI = btn.dataset.stepOpt;
+        const legI = btn.dataset.stepLeg;
+        if (optI !== undefined && legI !== undefined) {
+          const opt = res.options[Number(optI)];
+          if (opt) {
+            this.callbacks.onShowOptionOnMap(opt, Number(legI));
+          }
+        }
         const lat = Number(btn.dataset.stepLat ?? 0);
         const lon = Number(btn.dataset.stepLon ?? 0);
         const lbl = btn.dataset.stepLbl ?? "";

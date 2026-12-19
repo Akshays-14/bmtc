@@ -1,5 +1,5 @@
 {
-  "version": "2",
+  "version": "3",
   "default_set": "original",
   "sets": {
     "original": {
@@ -19,17 +19,16 @@
     },
     "private": {
       "default_model": "ordinary-bs4",
-      "hash_pools": {
-        "ordinary": ["ordinary-bs4", "sarige-bs6"],
-        "old_non_lowfloor": ["ordinary-bs4", "sarige-bs6"],
-        "unknown": ["ordinary-bs4", "sarige-bs6"],
-        "electric": ["tata-ev", "astra-switch"]
-      },
       "by_bus_type": {
-        "feeder": "sarige-bs6",
+        "ordinary": "ordinary-bs4",
+        "old_non_lowfloor": "ordinary-bs4",
+        "low_floor": "sarige-bs6",
+        "feeder": "ordinary-bs4",
         "vajra": "vajra-volvo",
         "ac_volvo": "vajra-volvo",
-        "vayu_vajra": "vayuvajra-ev"
+        "vayu_vajra": "vayuvajra-ev",
+        "electric": "tata-ev",
+        "unknown": "ordinary-bs4"
       }
     }
   },
@@ -45,5 +44,5 @@
     "electric": "ev-12m",
     "unknown": "city-ordinary"
   },
-  "notes": "Original set is used for all public/production builds. Private set uses deterministic FNV-1a stable hashing by vehicle_no for ordinary/electric variety strictly in local testing."
+  "notes": "Single deterministic service-family defaults (no hash pools). Fleet series overrides only when backed by verified code or >=90% ground-truth CSV rules in shared/fleet_series.json."
 }

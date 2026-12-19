@@ -50,6 +50,7 @@ function isNetworkFirstApi(pathname) {
     pathname.startsWith("/api/meta") ||
     pathname === "/api/stats" ||
     pathname === "/api/health" ||
+    pathname === "/api/version" ||
     pathname.startsWith("/api/bus/")
   ) {
     return true;
@@ -119,6 +120,17 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
 
+  // Never intercept Vite dev assets or Server-Sent Events streams
+  if (
+    url.pathname.startsWith("/src/") ||
+    url.pathname.startsWith("/@") ||
+    url.pathname.startsWith("/node_modules/") ||
+    url.pathname.includes("?t=") ||
+    url.pathname === "/api/live/stream"
+  ) {
+    return;
+  }
+
   // Dynamic / live endpoints: strictly network-first with 3s timeout & fallback
   if (isNetworkFirstApi(url.pathname)) {
     event.respondWith(networkFirstWithTimeout(request, LIVE_API_CACHE, 3000));
@@ -137,7 +149,7 @@ self.addEventListener("fetch", (event) => {
     url.pathname.startsWith("/api/plan") ||
     url.pathname.startsWith("/api/nearby")
   ) {
-    event.respondWith(networkFirstWithTimeout(request, SEARCH_CACHE, 4500));
+    event.respondWith(networkFirstWithTimeout(request, SEARCH_CACHE, 8000));
     return;
   }
 
@@ -164,7 +176,8 @@ self.addEventListener("fetch", (event) => {
     url.pathname.startsWith("/assets/models-original/") ||
     url.pathname.startsWith("/assets/draco/") ||
     url.pathname.startsWith("/assets/fonts/") ||
-    url.pathname.startsWith("/assets/icons/")
+    url.pathname.startsWith("/assets/icons/") ||
+    url.pathname === "/assets/routes-lookup.json"
   ) {
     event.respondWith(staleWhileRevalidate(request, MODELS_CACHE));
     return;

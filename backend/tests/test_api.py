@@ -1111,16 +1111,15 @@ def test_phase6_private_model_hash_and_prod_safety(tmp_path: Path) -> None:
     cfg = _make_settings(tmp_path, enable_debug_endpoints=False)
     priv_resolver = BusModelResolver(cfg.bus_models_path, model_set="private")
 
-    # Stable vehicle-number hash within pool
-    m1 = priv_resolver.resolve(BusType.ORDINARY, vehicle_no="KA57F5808")
-    m2 = priv_resolver.resolve(BusType.ORDINARY, vehicle_no="KA57F5808")
-    assert m1 == m2
-    assert m1 in {"ordinary-bs4", "sarige-bs6"}
-    assert priv_resolver.resolve(BusType.FEEDER, vehicle_no="KA01F1") == "sarige-bs6"
+    # Single default ordinary fallback + evidence-gated rules (no hash randomization)
+    m1 = priv_resolver.resolve(BusType.ORDINARY, vehicle_no="KA42F5808")
+    m2 = priv_resolver.resolve(BusType.ORDINARY, vehicle_no="KA42F5809")
+    assert m1 == "ordinary-bs4" and m2 == "ordinary-bs4"
+    assert priv_resolver.resolve(BusType.ORDINARY, vehicle_no="KA57F5808") == "sarige-bs6"
+    assert priv_resolver.resolve(BusType.FEEDER, vehicle_no="KA01F1") == "ordinary-bs4"
     assert priv_resolver.resolve(BusType.VAJRA, vehicle_no="KA01F2") == "vajra-volvo"
     assert priv_resolver.resolve(BusType.VAYU_VAJRA, vehicle_no="KA01F3") == "vayuvajra-ev"
-    ev_m = priv_resolver.resolve(BusType.ELECTRIC, vehicle_no="KA51EV0001")
-    assert ev_m in {"tata-ev", "astra-switch"}
+    assert priv_resolver.resolve(BusType.ELECTRIC, vehicle_no="KA51AK0583") == "tata-ev"
 
     # Production mode must refuse private model set at startup
     bad_prod = replace(cfg, env_mode="production", model_set="private")

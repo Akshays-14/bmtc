@@ -5,6 +5,7 @@ __pycache__
 frontend/node_modules
 frontend/dist
 frontend/public/assets/models-private
+frontend/public/assets/models-private-lod
 data
 logs
 gtfs

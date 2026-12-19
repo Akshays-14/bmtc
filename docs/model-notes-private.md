@@ -38,4 +38,21 @@ Inspected directly with `scripts/inspect_models.mjs` (`@gltf-transform/core` + `
   - `vayuvajra-ev`: `vayuvajra-ev_board`, `vayuvajra-ev_boardin`, `vayuvajra-ev_plate`
   - `tata-ev`: `tata-ev_board`, `tata-ev_boardin`, `tata-ev_plate`
   - `astra-switch`: `astra-switch_board`, `astra-switch_plate`
-  - **Runtime behavior**: Material primitives matching `*_board`, `*_sideled`, `*_boardin`, and `*_plate` are cloned by shared atlas cell key (`TextAtlasManager` UV slice) rather than creating canvases per bus. `*_Interior` meshes are hidden beyond short camera range (`65 m`), max `40` nearest buses render in private high-detail while sharing loaded `BufferGeometry` + base materials across instances, and buses beyond `40` seamlessly use lightweight `models-original` / 2D dots.
+  - **Runtime behavior**: Material primitives matching `*_board`, `*_sideled`, `*_boardin`, and `*_plate` have `uv.y` normalized (`1 - v`) at load time and share **one `InstancedMesh` per model (`TextAtlasManager.createInstancedAtlasMaterial()`, `aCellIndex` shader)** instead of un-instanced per-bus clones. Solid untextured materials bake vertex colors into a single instanced `opaqueBody` mesh per model; all 4 wheels merge into a single `wheels` `InstancedMesh`; `*_Interior` is instanced only on LOD0 nearest 4 buses at close zoom. Beyond the 3D budget, buses render as cartoon mini-bus symbols / 2D dots (never mixed with `models-original`).
+
+---
+
+## 3. Derived Private LOD Levels (`frontend/public/assets/models-private-lod/`, gitignored)
+
+Generated non-destructively via `node scripts/generate_private_lods.mjs` (`@gltf-transform/functions` `weld` + `simplify` + `MeshoptSimplifier`):
+
+| Model ID | LOD0 Tris (Full) | LOD1 Tris (% of LOD0) | LOD1 Size | LOD2 Tris (% of LOD0) | LOD2 Size |
+|---|---:|---:|---:|---:|---:|
+| `ordinary-bs4` | 53,814 | 10,158 (`18.9%`) | 79.5 KB | 2,404 (`4.5%`) | 28.8 KB |
+| `sarige-bs6` | 52,170 | 9,777 (`18.7%`) | 78.2 KB | 2,254 (`4.3%`) | 28.9 KB |
+| `vajra-volvo` | 57,872 | 9,851 (`17.0%`) | 75.2 KB | 2,333 (`4.0%`) | 26.6 KB |
+| `vayuvajra-ev` | 67,554 | 11,175 (`16.5%`) | 87.8 KB | 2,982 (`4.4%`) | 35.3 KB |
+| `tata-ev` | 66,118 | 10,455 (`15.8%`) | 82.2 KB | 2,566 (`3.9%`) | 31.9 KB |
+| `astra-switch` | 54,562 | 9,883 (`18.1%`) | 74.6 KB | 2,061 (`3.8%`) | 24.2 KB |
+
+- **LOD budgets**: `LOD0` = nearest 14 buses (`LOD0` interior only on nearest 4 at `zoom >= 17.5`), `LOD1` = next 60 buses, `LOD2` = remaining buses up to 3D cap (default 150 private / 400 original), beyond that cartoon mini-bus symbols / 2D dots.

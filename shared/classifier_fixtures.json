@@ -1,0 +1,146 @@
+[
+  {
+    "name": "Regular ordinary bus with paired hb ignored",
+    "registration": "KA42F1234",
+    "flags": "hb",
+    "info": null,
+    "expected": {
+      "service_family": "regular",
+      "ac": false,
+      "status": "in_service",
+      "powertrain": "not marked",
+      "low_floor": "not marked",
+      "type_key": "ordinary",
+      "raw_flags": "hb",
+      "plate_formatted": "KA 42 F 1234",
+      "model_private": "ordinary-bs4",
+      "model_verified": false
+    }
+  },
+  {
+    "name": "KA51AK0583 ground truth Tata EV",
+    "registration": "KA51AK0583",
+    "flags": "hb",
+    "info": {},
+    "expected": {
+      "service_family": "regular",
+      "ac": false,
+      "status": "in_service",
+      "powertrain": "not marked",
+      "low_floor": "not marked",
+      "type_key": "ordinary",
+      "raw_flags": "hb",
+      "plate_formatted": "KA 51 AK 0583",
+      "model_private": "tata-ev",
+      "model_verified": true
+    }
+  },
+  {
+    "name": "Vajra AC Volvo with status u waiting",
+    "registration": "KA01F9988",
+    "flags": "aVu",
+    "info": { "service": "Vajra (AC)", "ac": true, "status": "waiting_for_next_trip" },
+    "expected": {
+      "service_family": "vajra",
+      "ac": true,
+      "status": "waiting",
+      "powertrain": "not marked",
+      "low_floor": "not marked",
+      "type_key": "vajra",
+      "raw_flags": "aVu",
+      "plate_formatted": "KA 01 F 9988",
+      "model_private": "vajra-volvo",
+      "model_verified": false
+    }
+  },
+  {
+    "name": "Vayu Vajra KA01AR airport bus",
+    "registration": "KA01AR3914",
+    "flags": "aKhb",
+    "info": { "service": "Vayu Vajra (airport)", "ac": true },
+    "expected": {
+      "service_family": "vayu_vajra",
+      "ac": true,
+      "status": "in_service",
+      "powertrain": "not marked",
+      "low_floor": "not marked",
+      "type_key": "vayu_vajra",
+      "raw_flags": "aKhb",
+      "plate_formatted": "KA 01 AR 3914",
+      "model_private": "vayuvajra-ev",
+      "model_verified": true
+    }
+  },
+  {
+    "name": "Express service with X flag",
+    "registration": "KA57F5808",
+    "flags": "Xhb",
+    "info": { "service": "Express" },
+    "expected": {
+      "service_family": "express",
+      "ac": false,
+      "status": "in_service",
+      "powertrain": "not marked",
+      "low_floor": "not marked",
+      "type_key": "express",
+      "raw_flags": "Xhb",
+      "plate_formatted": "KA 57 F 5808",
+      "model_private": "sarige-bs6",
+      "model_verified": true
+    }
+  },
+  {
+    "name": "Metro Feeder with F flag",
+    "registration": "KA53F0412",
+    "flags": "Fo",
+    "info": { "service": "Metro feeder" },
+    "expected": {
+      "service_family": "feeder",
+      "ac": false,
+      "status": "in_service",
+      "powertrain": "not marked",
+      "low_floor": "not marked",
+      "type_key": "feeder",
+      "raw_flags": "Fo",
+      "plate_formatted": "KA 53 F 0412",
+      "model_private": "sarige-bs6",
+      "model_verified": true
+    }
+  },
+  {
+    "name": "Explicit electric + low floor flags when present",
+    "registration": "KA05AF1111",
+    "flags": "el",
+    "info": { "electric": true, "low_floor": true },
+    "expected": {
+      "service_family": "regular",
+      "ac": false,
+      "status": "in_service",
+      "powertrain": "electric",
+      "low_floor": "low_floor",
+      "type_key": "electric",
+      "raw_flags": "el",
+      "plate_formatted": "KA 05 AF 1111",
+      "model_private": "tata-ev",
+      "model_verified": false
+    }
+  },
+  {
+    "name": "Depot parked out of service",
+    "registration": "KA01F1234",
+    "flags": "Dp",
+    "info": { "service": "Depot run", "status": "in_depot" },
+    "expected": {
+      "service_family": "depot",
+      "ac": false,
+      "status": "out_of_service",
+      "powertrain": "not marked",
+      "low_floor": "not marked",
+      "type_key": "ordinary",
+      "raw_flags": "Dp",
+      "plate_formatted": "KA 01 F 1234",
+      "model_private": "ordinary-bs4",
+      "model_verified": true
+    }
+  }
+]

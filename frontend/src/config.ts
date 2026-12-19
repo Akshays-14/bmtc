@@ -11,12 +11,15 @@ export interface AppConfig {
   maxClientJumpM: number;
 }
 
-const rawApiBase = (import.meta.env.VITE_API_BASE_URL as string | undefined) ?? "";
+const rawApiBase =
+  (import.meta.env.VITE_API_BASE as string | undefined) ??
+  (import.meta.env.VITE_API_BASE_URL as string | undefined) ??
+  "";
 const rawTileStyle =
   (import.meta.env.VITE_TILE_STYLE_URL as string | undefined) ??
   "https://tiles.openfreemap.org/styles/liberty";
 const rawPollMs = Number(
-  (import.meta.env.VITE_POLL_INTERVAL_MS as string | undefined) ?? "10000"
+  (import.meta.env.VITE_POLL_INTERVAL_MS as string | undefined) ?? "5000"
 );
 const rawAlerts = (import.meta.env.VITE_ENABLE_ALERTS as string | undefined) ?? "true";
 
@@ -33,3 +36,11 @@ export const APP_CONFIG: AppConfig = {
   staleFixSeconds: 180,
   maxClientJumpM: 600,
 };
+
+const envModelSet = (import.meta.env.VITE_MODEL_SET as string | undefined)?.trim().toLowerCase();
+export const DEFAULT_MODEL_SET: "private" | "original" =
+  envModelSet === "private" || envModelSet === "original"
+    ? envModelSet
+    : import.meta.env.DEV
+      ? "private"
+      : "original";

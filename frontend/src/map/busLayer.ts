@@ -1,6 +1,7 @@
 import type { GeoJSONSource, Map as MapLibreMap } from "maplibre-gl";
 import type { MapFilterState } from "../state/storage";
 import { BUS_TYPE_META, getBusTypeColorExpression, type Bus } from "../types/bus";
+import { evaluateFocusBus, type FocusModeState } from "./focusFilter";
 
 const SOURCE_ID = "live-buses";
 const CIRCLE_LAYER_ID = "live-buses-circle";
@@ -117,6 +118,14 @@ export function buildMapLibreBusFilter(
       if (tok === "ac") return ["==", ["get", "is_ac"], true];
       if (tok === "non_ac") return ["==", ["get", "is_ac"], false];
       if (tok === "low_floor") return ["==", ["get", "is_low_floor"], true];
+      if (tok === "regular") {
+        return [
+          "all",
+          ["==", ["get", "bus_type"], "ordinary"],
+          ["!=", ["get", "service_family"], "express"],
+        ];
+      }
+      if (tok === "express") return ["==", ["get", "type_key"], "express"];
       return ["==", ["get", "bus_type"], tok];
     });
     clauses.push(orClauses.length === 1 ? orClauses[0] : ["any", ...orClauses]);
@@ -162,6 +171,7 @@ export function initBusLayer(
     id: CIRCLE_LAYER_ID,
     type: "circle",
     source: SOURCE_ID,
+    filter: ["!=", ["boolean", ["get", "focus_dim"], false], true],
     paint: {
       "circle-radius": [
         "interpolate",
@@ -174,11 +184,18 @@ export function initBusLayer(
         16,
         ["case", ["boolean", ["get", "rendered_3d"], false], 18, 12],
       ],
-      "circle-color": getBusTypeColorExpression() as maplibregl.ExpressionSpecification,
+      "circle-color": [
+        "case",
+        ["!=", ["coalesce", ["get", "focus_color"], ""], ""],
+        ["get", "focus_color"],
+        getBusTypeColorExpression(),
+      ] as unknown as maplibregl.ExpressionSpecification,
       "circle-stroke-color": [
         "case",
         ["boolean", ["get", "selected"], false],
-        "#06b6d4",
+        "#f97316",
+        ["boolean", ["get", "focus_next"], false],
+        "#f97316",
         ["boolean", ["get", "stale_fix"], false],
         "#94a3b8",
         "#18181b",
@@ -188,21 +205,35 @@ export function initBusLayer(
         ["linear"],
         ["zoom"],
         10,
-        ["case", ["boolean", ["get", "selected"], false], 2.5, 1.4],
+        ["case", ["any", ["boolean", ["get", "selected"], false], ["boolean", ["get", "focus_next"], false]], 3, 1.4],
         14,
-        ["case", ["boolean", ["get", "selected"], false], 3.5, 2],
+        ["case", ["any", ["boolean", ["get", "selected"], false], ["boolean", ["get", "focus_next"], false]], 4, 2],
       ],
       "circle-stroke-opacity": [
         "step",
         ["zoom"],
-        ["case", ["boolean", ["get", "selected"], false], 1.0, 1.0],
+        [
+          "case",
+          ["boolean", ["get", "focus_dim"], false],
+          0.12,
+          ["boolean", ["get", "selected"], false],
+          1.0,
+          1.0,
+        ],
         12,
         ["case", ["boolean", ["get", "selected"], false], 1.0, 0.01],
       ],
       "circle-opacity": [
         "step",
         ["zoom"],
-        ["case", ["boolean", ["get", "stale_fix"], false], 0.42, 0.94],
+        [
+          "case",
+          ["boolean", ["get", "focus_dim"], false],
+          0.12,
+          ["boolean", ["get", "stale_fix"], false],
+          0.42,
+          0.94,
+        ],
         12,
         0.01,
       ],
@@ -221,13 +252,26 @@ export function initBusLayer(
       "icon-rotation-alignment": "map",
       "icon-allow-overlap": true,
       "icon-ignore-placement": true,
-      "icon-size": ["interpolate", ["linear"], ["zoom"], 12, 0.65, 14.8, 0.92],
+      "icon-size": [
+        "interpolate",
+        ["linear"],
+        ["zoom"],
+        12,
+        ["case", ["boolean", ["get", "focus_next"], false], 0.85, 0.65],
+        14.8,
+        ["case", ["boolean", ["get", "focus_next"], false], 1.15, 0.92],
+      ],
     },
+    filter: [
+      "all",
+      ["!=", ["boolean", ["get", "rendered_3d"], false], true],
+      ["!=", ["boolean", ["get", "focus_dim"], false], true],
+    ],
     paint: {
       "icon-opacity": [
         "case",
-        ["boolean", ["get", "rendered_3d"], false],
-        0.01,
+        ["boolean", ["get", "focus_dim"], false],
+        0.1,
         ["boolean", ["get", "stale_fix"], false],
         0.45,
         0.98,
@@ -241,10 +285,14 @@ export function initBusLayer(
     source: SOURCE_ID,
     minzoom: 13.5,
     maxzoom: 17.2,
-    filter: ["!=", ["coalesce", ["get", "route_no"], ""], ""],
+    filter: [
+      "all",
+      ["!=", ["coalesce", ["get", "badge_label"], ["get", "route_no"], ""], ""],
+      ["!=", ["boolean", ["get", "focus_dim"], false], true],
+    ],
     layout: {
       visibility: _classicMode ? "none" : "visible",
-      "text-field": ["get", "route_no"],
+      "text-field": ["coalesce", ["get", "badge_label"], ["get", "route_no"]],
       "text-size": ["interpolate", ["linear"], ["zoom"], 13.5, 10, 16.5, 11.5],
       "text-offset": [0, -1.65],
       "text-allow-overlap": false,
@@ -342,13 +390,29 @@ export function applyBusLayerFilter(
 ): void {
   const filterExpr = buildMapLibreBusFilter(filters);
   if (map.getLayer(CIRCLE_LAYER_ID)) {
-    map.setFilter(CIRCLE_LAYER_ID, filterExpr);
+    const notDim: unknown[] = ["!=", ["boolean", ["get", "focus_dim"], false], true];
+    map.setFilter(
+      CIRCLE_LAYER_ID,
+      (filterExpr ? ["all", notDim, filterExpr] : notDim) as maplibregl.FilterSpecification
+    );
   }
   if (map.getLayer(CARTOON_LAYER_ID)) {
-    map.setFilter(CARTOON_LAYER_ID, filterExpr);
+    const not3d: unknown[] = [
+      "all",
+      ["!=", ["boolean", ["get", "rendered_3d"], false], true],
+      ["!=", ["boolean", ["get", "focus_dim"], false], true],
+    ];
+    map.setFilter(
+      CARTOON_LAYER_ID,
+      (filterExpr ? ["all", not3d, filterExpr] : not3d) as maplibregl.FilterSpecification
+    );
   }
   if (map.getLayer(BADGE_LAYER_ID)) {
-    const hasRoute: unknown[] = ["!=", ["coalesce", ["get", "route_no"], ""], ""];
+    const hasRoute: unknown[] = [
+      "all",
+      ["!=", ["coalesce", ["get", "badge_label"], ["get", "route_no"], ""], ""],
+      ["!=", ["boolean", ["get", "focus_dim"], false], true],
+    ];
     map.setFilter(
       BADGE_LAYER_ID,
       (filterExpr ? ["all", hasRoute, filterExpr] : hasRoute) as maplibregl.FilterSpecification
@@ -372,6 +436,12 @@ export function busMatchesFilter(bus: Bus, filters: MapFilterState): boolean {
       if (tok === "ac") return isAc;
       if (tok === "non_ac") return !isAc;
       if (tok === "low_floor") return isLowFloor;
+      if (tok === "regular") {
+        return bus.bus_type === "ordinary" && bus.service_family !== "express";
+      }
+      if (tok === "express") {
+        return bus.type_key === "express" || bus.service_family === "express";
+      }
       return bus.bus_type === tok;
     });
     if (!matched) return false;
@@ -387,6 +457,7 @@ export interface BusLayerUpdateOptions {
   is3DActive?: boolean;
   dotFallbackVehicles?: ReadonlySet<string>;
   selectedVehicleNo?: string | null;
+  focusMode?: FocusModeState;
 }
 
 export function updateBusLayerData(
@@ -399,6 +470,7 @@ export function updateBusLayerData(
   const selUpper = opts?.selectedVehicleNo ? opts.selectedVehicleNo.toUpperCase() : null;
   const active3d = Boolean(opts?.is3DActive);
   const dotFallback = opts?.dotFallbackVehicles;
+  const focus = opts?.focusMode ?? { kind: "none" };
 
   source.setData({
     type: "FeatureCollection",
@@ -412,7 +484,8 @@ export function updateBusLayerData(
       const isLowFloor =
         tags.includes("low_floor") || bus.bus_type === "low_floor";
       const isSel = selUpper !== null && bus.vehicle_no.toUpperCase() === selUpper;
-      const rendered3d = active3d && !(dotFallback?.has(bus.vehicle_no));
+      const ev = evaluateFocusBus(bus, focus);
+      const rendered3d = active3d && !ev.dim && !(dotFallback?.has(bus.vehicle_no));
       return {
         type: "Feature",
         geometry: {
@@ -422,8 +495,11 @@ export function updateBusLayerData(
         properties: {
           vehicle_no: bus.vehicle_no,
           route_no: bus.route_no ?? "",
+          badge_label: ev.badgeText || bus.route_no || "",
           route_id: bus.route_id ?? "",
           bus_type: bus.bus_type,
+          type_key: bus.type_key ?? bus.bus_type,
+          service_family: bus.service_family ?? "regular",
           in_service: bus.in_service !== false,
           is_ac: isAc,
           is_low_floor: isLowFloor,
@@ -434,6 +510,9 @@ export function updateBusLayerData(
           updated_at: bus.updated_at,
           rendered_3d: rendered3d,
           selected: isSel,
+          focus_dim: ev.dim && !isSel,
+          focus_next: ev.isNextBoardable,
+          focus_color: ev.dirColor ?? "",
         },
       };
     }),

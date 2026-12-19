@@ -54,6 +54,7 @@ const RECENT_BUSES_KEY = "bmtc_recent_buses_v1";
 const REDUCE_MOTION_KEY = "bmtc_reduce_motion_v1";
 const ENABLE_3D_KEY = "bmtc_enable_3d_buses_v1";
 const THEME_KEY = "bmtc_theme_v1";
+const DARK_WEIGHT_KEY = "bmtc_dark_weight_v1";
 const CLASSIC_MODE_KEY = "bmtc_classic_mode_v1";
 const ONBOARDING_KEY = "bmtc_onboarding_done_v1";
 
@@ -275,6 +276,24 @@ export function getTheme(): "light" | "dark" {
 export function setTheme(theme: "light" | "dark"): void {
   try {
     localStorage.setItem(THEME_KEY, theme);
+  } catch {
+    // Ignore
+  }
+}
+
+export function getDarkTextWeight(): "light" | "regular" {
+  try {
+    const saved = localStorage.getItem(DARK_WEIGHT_KEY);
+    if (saved === "regular" || saved === "light") return saved;
+  } catch {
+    // Ignore
+  }
+  return "light";
+}
+
+export function setDarkTextWeight(weight: "light" | "regular"): void {
+  try {
+    localStorage.setItem(DARK_WEIGHT_KEY, weight);
   } catch {
     // Ignore
   }

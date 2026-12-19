@@ -12,6 +12,7 @@ from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any
 
+from backend.models import looks_like_raw_id, sanitize_route_desc, sanitize_stop_name
 from backend.prep import parse_gtfs_time_sec
 
 _NON_ALNUM_RE = re.compile(r"[^a-z0-9]")
@@ -207,10 +208,14 @@ class DatabaseStore:
             self._route_rows = []
             for r in routes:
                 rid = r["route_id"]
-                short = r["route_short_name"]
+                raw_short = (r["route_short_name"] or "").strip()
+                short = "Route not in timetable" if (not raw_short or looks_like_raw_id(raw_short)) else raw_short
                 long_en = r["route_long_name"] or ""
+                if looks_like_raw_id(long_en):
+                    long_en = ""
                 long_kn = r["route_long_name_kn"] or ""
-                desc = r["route_desc"] or ""
+                raw_desc = r["route_desc"] or ""
+                desc = sanitize_route_desc(raw_desc)
                 self._route_meta_map[rid] = {
                     "route_id": rid,
                     "route_idx": int(r["route_idx"]),
@@ -219,7 +224,7 @@ class DatabaseStore:
                     "route_long_name_kn": long_kn or None,
                     "route_long_name_kn_derived": False,
                     "route_desc": desc,
-                    "service_category": service_category_for_route(short, desc),
+                    "service_category": service_category_for_route(short, raw_desc),
                 }
                 self._route_rows.append(
                     (rid, int(r["route_idx"]), short, long_en, long_kn, desc, _norm(short))
@@ -486,7 +491,9 @@ class DatabaseStore:
                     return (first_meta["route_short_name"] if first_meta else txt), list(rids)
 
         if candidates_text:
-            return candidates_text[0], []
+            for cand in candidates_text:
+                if not looks_like_raw_id(cand):
+                    return cand, []
         return None, []
 
     def resolve_route_no(
@@ -706,9 +713,11 @@ class DatabaseStore:
                 WHERE LOWER(stop_name) = ? OR stop_code = ?
                    OR LOWER(stop_name) LIKE ?
                    OR stop_name_kn LIKE ?
+                   OR REPLACE(COALESCE(stop_name_kn, ''), '.', ' ') LIKE ?
+                   OR REPLACE(REPLACE(COALESCE(stop_name_kn, ''), '.', ''), ' ', '') LIKE ?
                 LIMIT 50
                 """,
-                (ql, qr, f"{ql}%", f"%{qr}%"),
+                (ql, qr, f"{ql}%", f"%{qr}%", f"%{qr}%", f"%{qr.replace(' ', '')}%"),
             ).fetchall()
             for r in rows:
                 sname = r["stop_name"]
@@ -802,7 +811,9 @@ class DatabaseStore:
                 total_edits = 0
                 matched_all = True
                 for qw in q_words[:3]:
-                    max_e = 1 if len(qw) <= 5 else 2
+                    # Allow up to 3 edits for long words >= 8 (e.g. 'marthalli' -> 'marathahalli'),
+                    # 2 edits for >= 5 ('hebbl' -> 'hebbala'), and exact/1 edit for shorter tokens.
+                    max_e = 3 if len(qw) >= 8 else (2 if len(qw) >= 5 else 1)
                     best_e = max_e + 1
                     for sw in stop_words:
                         if abs(len(sw) - len(qw)) <= max_e:
@@ -815,10 +826,16 @@ class DatabaseStore:
                         matched_all = False
                         break
                     total_edits += best_e
-                if matched_all and total_edits <= 3:
+                if matched_all and total_edits <= 4:
                     add_candidate(
                         sid, scode, sname, sname_kn or None, slat, slon, 4, total_edits * 3
                     )
+                elif len(probe_norm) >= 5 and abs(len(snorm) - len(probe_norm)) <= 2:
+                    d_norm = _bounded_edit_distance(probe_norm, snorm, 2)
+                    if d_norm <= 2:
+                        add_candidate(
+                            sid, scode, sname, sname_kn or None, slat, slon, 4, d_norm * 3 + 1
+                        )
 
         ordered = sorted(scored.values(), key=lambda x: x[0])
         return [item[1] for item in ordered[:limit]]
@@ -1048,7 +1065,7 @@ class DatabaseStore:
                         "route_id": sr["route_id"],
                         "route_short_name": sr["route_short_name"],
                         "route_long_name": sr["route_long_name"] or "",
-                        "route_desc": sr["route_desc"] or "",
+                        "route_desc": sanitize_route_desc(sr["route_desc"]),
                     }
                 )
 
@@ -1191,13 +1208,81 @@ class DatabaseStore:
                 "route_long_name": route["route_long_name"] or "",
                 "route_long_name_kn": resolved_kn,
                 "route_long_name_kn_derived": kn_derived,
-                "route_desc": route["route_desc"] or "",
+                "route_desc": sanitize_route_desc(route["route_desc"]),
                 "bbox": bbox,
                 "shapes": shapes_out,
                 "directions": directions_out,
                 "stops": primary_stops,
                 "variants": related_variants,
             }
+
+    def get_route_workings(
+        self, route_id: str | None, route_short_name: str | None = None
+    ) -> list[dict[str, Any]]:
+        """Return compact active workings (variant name, stop count, trips/day) for the Bus Panel."""
+        if not route_id and not route_short_name:
+            return []
+        self._ensure_caches()
+        base_id = (route_id or "").split("~", 1)[0]
+        short = (route_short_name or "").strip()
+        if not short and base_id:
+            meta = self._route_meta_map.get(base_id)
+            if meta:
+                short = meta[0]
+        if not short:
+            return []
+
+        with self.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT r.route_id, r.route_short_name, r.route_long_name,
+                       rv.direction_id, rv.sample_trip_id, rv.trip_headsign, rv.trip_count
+                FROM routes r
+                JOIN route_variants rv ON rv.route_id = r.route_id
+                WHERE r.route_id = ? OR r.route_short_name = ?
+                ORDER BY (r.route_id = ?) DESC, rv.trip_count DESC
+                LIMIT 12
+                """,
+                (base_id, short, base_id),
+            ).fetchall()
+
+            workings: list[dict[str, Any]] = []
+            seen: set[tuple[str, int, str]] = set()
+            for r in rows:
+                st_rows = conn.execute(
+                    """
+                    SELECT s.stop_name
+                    FROM stop_times st
+                    JOIN stops s ON s.stop_id = st.stop_id
+                    WHERE st.trip_id = ?
+                    ORDER BY st.stop_sequence ASC
+                    """,
+                    (r["sample_trip_id"],),
+                ).fetchall()
+                stops_count = len(st_rows)
+                if stops_count >= 2:
+                    s_first = sanitize_stop_name(st_rows[0]["stop_name"])
+                    s_last = sanitize_stop_name(st_rows[-1]["stop_name"])
+                    v_name = f"{s_first} -> {s_last}"
+                else:
+                    v_name = str(r["trip_headsign"] or r["route_long_name"] or r["route_short_name"] or short)
+                if looks_like_raw_id(v_name):
+                    v_name = str(r["route_short_name"] or short)
+                key = (str(r["route_id"]), int(r["direction_id"]), v_name)
+                if key in seen:
+                    continue
+                seen.add(key)
+                workings.append(
+                    {
+                        "route_id": str(r["route_id"]),
+                        "route_short_name": str(r["route_short_name"]),
+                        "direction_id": int(r["direction_id"]),
+                        "variant_name": v_name,
+                        "stops_count": stops_count,
+                        "trips_per_day": int(r["trip_count"] or 0),
+                    }
+                )
+            return workings[:6]
 
     def get_fare_chart(self) -> dict[str, Any]:
         return self._fares_fallback.get("fare_chart", {})
@@ -1761,4 +1846,30 @@ class DatabaseStore:
             "kannada_routes_derived_pct": round((self._routes_kn_derived_count / routes_n) * 100, 1)
             if routes_n
             else 0.0,
+        }
+
+    def get_version_info(self) -> dict[str, Any]:
+        """Return compact DB hash + GTFS calendar span for /api/version mismatch checks."""
+        if not self.db_path.exists():
+            return {
+                "db_available": False,
+                "db_build_hash": None,
+                "gtfs_date": None,
+            }
+        st = self.db_path.stat()
+        db_hash = f"{st.st_size:x}-{int(st.st_mtime):x}"
+        gtfs_date: str | None = None
+        try:
+            with self.connect() as conn:
+                row = conn.execute(
+                    "SELECT MIN(start_date) AS s0, MAX(end_date) AS e0 FROM calendar"
+                ).fetchone()
+                if row and row["s0"] and row["e0"]:
+                    gtfs_date = f"{row['s0']}..{row['e0']}"
+        except Exception:
+            gtfs_date = None
+        return {
+            "db_available": True,
+            "db_build_hash": db_hash,
+            "gtfs_date": gtfs_date,
         }

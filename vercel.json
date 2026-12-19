@@ -4,13 +4,19 @@
   "installCommand": "cd frontend && npm ci",
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
+  "regions": ["bom1"],
   "functions": {
+    "api/live_proxy.py": {
+      "maxDuration": 10,
+      "excludeFiles": "{gtfs,data,logs,frontend,dist,backend,docs,.venv,shared/bus_types.json}/**"
+    },
     "api/index.py": {
       "maxDuration": 15,
       "excludeFiles": "{gtfs,data,logs,frontend,dist,backend/tests,docs/samples,.venv}/**"
     }
   },
   "rewrites": [
+    { "source": "/api/live-proxy", "destination": "/api/live_proxy.py" },
     { "source": "/api/(.*)", "destination": "/api/index.py" },
     { "source": "/api", "destination": "/api/index.py" },
     {
@@ -30,6 +36,24 @@
           "key": "Content-Security-Policy",
           "value": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src 'self' https: blob:; worker-src 'self' blob:; font-src 'self' data: https:; object-src 'none'; base-uri 'self'; frame-ancestors 'self'"
         }
+      ]
+    },
+    {
+      "source": "/index.html",
+      "headers": [
+        { "key": "Cache-Control", "value": "no-cache, no-store, must-revalidate" }
+      ]
+    },
+    {
+      "source": "/",
+      "headers": [
+        { "key": "Cache-Control", "value": "no-cache, no-store, must-revalidate" }
+      ]
+    },
+    {
+      "source": "/api/live-proxy",
+      "headers": [
+        { "key": "Cache-Control", "value": "public, max-age=5, s-maxage=5, stale-while-revalidate=15, stale-if-error=300" }
       ]
     },
     {

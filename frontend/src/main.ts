@@ -4,21 +4,28 @@ import "./styles.css";
 import maplibregl from "maplibre-gl";
 import {
   fetchBusDetail,
-  fetchLiveBuses,
+  fetchLiveBusesWithFallback,
   fetchMetaConfig,
+  fetchRouteLive,
   fetchStopArrivals,
   fetchStopsGeoJSON,
+  fetchVersionInfo,
   reportClientError,
 } from "./api/client";
-import { APP_CONFIG } from "./config";
+import { LiveDeltaStreamClient } from "./api/liveStream";
+import { APP_CONFIG, DEFAULT_MODEL_SET } from "./config";
 import { getLang, localizedStopName, setLang, t } from "./i18n";
-import { Bus3DCustomLayer } from "./map/bus3dLayer";
+import type { Bus3DCustomLayer } from "./map/bus3dLayer";
 import { BusAnimator } from "./map/busAnimator";
 import {
   applyBusLayerFilter,
   initBusLayer,
   setBusLayerClassicMode,
 } from "./map/busLayer";
+import {
+  buildPlanBoardableMap,
+  type FocusModeState,
+} from "./map/focusFilter";
 import {
   clearRouteLayer,
   drawPlanOption,
@@ -40,6 +47,7 @@ import {
 import {
   dismissOnboarding,
   getClassicMode,
+  getDarkTextWeight,
   getEnable3dBuses,
   getFavoriteRoutes,
   getFavoriteStops,
@@ -81,6 +89,27 @@ const FALLBACK_STYLE: maplibregl.StyleSpecification = {
 
 function registerServiceWorker(): void {
   if (!("serviceWorker" in navigator) || !window.isSecureContext) return;
+  if (import.meta.env.DEV) {
+    const hadController = Boolean(navigator.serviceWorker.controller);
+    navigator.serviceWorker
+      .getRegistrations()
+      .then(async (regs) => {
+        const hadRegs = regs.length > 0;
+        await Promise.all(regs.map((r) => r.unregister()));
+        if ("caches" in window) {
+          const keys = await caches.keys();
+          await Promise.all(
+            keys.filter((k) => k.startsWith("bmtc-live-")).map((k) => caches.delete(k))
+          );
+        }
+        if ((hadController || hadRegs) && !sessionStorage.getItem("bmtc_dev_sw_cleared")) {
+          sessionStorage.setItem("bmtc_dev_sw_cleared", "1");
+          window.location.reload();
+        }
+      })
+      .catch(() => undefined);
+    return;
+  }
   const bar = document.getElementById("sw-update-bar");
   const showUpdateBar = (reg: ServiceWorkerRegistration) => {
     if (!bar || !reg.waiting) return;
@@ -141,9 +170,29 @@ function applyStaticI18n(
 }
 
 function bootstrap(): void {
+  const earlyQs = new URLSearchParams(window.location.search);
+  const earlyLocal =
+    window.location.hostname === "localhost" ||
+    window.location.hostname === "127.0.0.1";
+  const earlyParamSet = earlyQs.get("modelSet");
+  const earlySet: "original" | "private" =
+    earlyLocal && (earlyParamSet === "private" || earlyParamSet === "original")
+      ? earlyParamSet
+      : earlyLocal
+        ? DEFAULT_MODEL_SET
+        : "original";
+  if (earlyQs.get("models") === "1") {
+    void import("./map/modelGallery").then((m) =>
+      m.mountModelGallery({ modelSet: earlySet, dracoDecoderPath: "/assets/draco/" })
+    );
+    return;
+  }
+
   registerServiceWorker();
 
   document.documentElement.dataset.theme = getTheme();
+  document.documentElement.dataset.darkWeight = getDarkTextWeight();
+  document.documentElement.dataset.lang = getLang();
   document.documentElement.dataset.reduceMotion = getReduceMotion() ? "1" : "0";
   if (getClassicMode()) {
     document.documentElement.dataset.classic = "1";
@@ -183,6 +232,9 @@ function bootstrap(): void {
   const clearRouteBtn = document.getElementById(
     "clear-route-btn"
   ) as HTMLButtonElement;
+  const focusShowAllBtn = document.getElementById(
+    "focus-show-all-btn"
+  ) as HTMLButtonElement | null;
   const liveCountBadge = document.getElementById(
     "live-count-badge"
   ) as HTMLElement;
@@ -202,12 +254,76 @@ function bootstrap(): void {
   let pendingStops: StopsGeoJSON | null = null;
   let pendingBuses: Bus[] | null = null;
   let lastVisibleCount = 0;
+  let activeFocusMode: FocusModeState = { kind: "none" };
+
+  function applyFocusMode(next: FocusModeState): void {
+    activeFocusMode = next;
+    animator.setFocusMode(next);
+    if (focusShowAllBtn) {
+      if (next.kind === "none") {
+        focusShowAllBtn.classList.add("hidden");
+      } else {
+        focusShowAllBtn.classList.remove("hidden");
+        focusShowAllBtn.textContent = next.showAllBuses ? "Focus mode" : "Show all buses";
+        focusShowAllBtn.setAttribute("aria-pressed", next.showAllBuses ? "true" : "false");
+      }
+    }
+  }
+
+  async function refreshPlanFocusBoardable(
+    option: import("./types/api").PlanOption,
+    requestedLegIdx?: number,
+  ): Promise<void> {
+    if (!option.legs || option.legs.length === 0) return;
+    let legIdx = requestedLegIdx ?? 0;
+    if (requestedLegIdx === undefined && option.legs.length > 1) {
+      const uc = getLastUserCoords();
+      if (uc) {
+        const bs1 = option.legs[1].board_stop;
+        const d1 = Math.hypot(
+          (uc.lat - bs1.lat) * 111320,
+          (uc.lon - bs1.lon) * 111320 * Math.cos((uc.lat * Math.PI) / 180),
+        );
+        if (d1 <= 450) legIdx = 1;
+      }
+    }
+    legIdx = Math.max(0, Math.min(option.legs.length - 1, legIdx));
+    const leg = option.legs[legIdx];
+
+    const initialMap = buildPlanBoardableMap(leg, null, null, pendingBuses ?? [], 1800);
+    applyFocusMode({
+      kind: "plan",
+      option,
+      activeLegIdx: legIdx,
+      boardableByVeh: initialMap,
+      showAllBuses: false,
+    });
+
+    const [arrRes, rLiveRes] = await Promise.all([
+      fetchStopArrivals(leg.board_stop.stop_id).catch(() => null),
+      fetchRouteLive(leg.route_id).catch(() => null),
+    ]);
+    if (activeFocusMode.kind !== "plan" || activeFocusMode.option !== option) return;
+    const enriched = buildPlanBoardableMap(
+      leg,
+      arrRes,
+      rLiveRes,
+      pendingBuses ?? [],
+      1800,
+    );
+    applyFocusMode({
+      kind: "plan",
+      option,
+      activeLegIdx: legIdx,
+      boardableByVeh: enriched,
+      showAllBuses: activeFocusMode.showAllBuses,
+    });
+  }
   const launchParams = new URLSearchParams(window.location.search);
   const isLocalHost =
     window.location.hostname === "localhost" ||
     window.location.hostname === "127.0.0.1";
-  const devPrivateOverride =
-    isLocalHost && launchParams.get("modelSet") === "private";
+  const devParamModelSet = isLocalHost ? launchParams.get("modelSet") : null;
 
   let mapPickMode: "from" | "to" | null = null;
   let trackedVehicleNo: string | null = null;
@@ -216,14 +332,19 @@ function bootstrap(): void {
   let lastAlertKey = "";
   let enable3dFeatureFlag = true;
   let max3dBuses = 400;
-  let activeModelSet: "original" | "private" = devPrivateOverride
-    ? "private"
-    : "original";
-  let modelManifestUrl = devPrivateOverride
-    ? "/assets/models-private/models.json"
-    : "/assets/models-original/models.json";
+  let activeModelSet: "original" | "private" =
+    devParamModelSet === "private" || devParamModelSet === "original"
+      ? devParamModelSet
+      : isLocalHost
+        ? DEFAULT_MODEL_SET
+        : "original";
+  let modelManifestUrl =
+    activeModelSet === "private"
+      ? "/assets/models-private/models.json"
+      : "/assets/models-original/models.json";
   let dracoDecoderPath = "/assets/draco/";
   let layer3d: Bus3DCustomLayer | null = null;
+  let loading3dPromise: Promise<void> | null = null;
   const animator = new BusAnimator(map);
   animator.setReduceMotion(getReduceMotion());
   const watchBanner = document.getElementById("watch-alert-banner") as HTMLElement;
@@ -233,12 +354,8 @@ function bootstrap(): void {
 
   const syncPrivateBadge = () => {
     if (!privateBadge) return;
-    if (activeModelSet === "private") {
-      privateBadge.textContent = t("private_models_badge");
-      privateBadge.classList.remove("hidden");
-    } else {
-      privateBadge.classList.add("hidden");
-    }
+    // Moved to More -> About in Phase 7 S0 so map chrome stays uncluttered.
+    privateBadge.classList.add("hidden");
   };
   syncPrivateBadge();
 
@@ -259,10 +376,11 @@ function bootstrap(): void {
       });
   }
 
-  function getTrackPadding(): maplibregl.PaddingOptions {
+  function getTrackPadding(assumeBusOpen = false): maplibregl.PaddingOptions {
     const busEl = document.getElementById("bus-sheet");
-    const busOpen = busEl && !busEl.classList.contains("hidden");
-    const sheetH = busOpen ? Math.min(window.innerHeight * 0.45, Math.max(220, busEl.offsetHeight + 28)) : 0;
+    const busOpen = assumeBusOpen || Boolean(busEl && !busEl.classList.contains("hidden"));
+    const estH = busEl?.offsetHeight ? busEl.offsetHeight + 28 : 320;
+    const sheetH = busOpen ? Math.min(window.innerHeight * 0.48, Math.max(260, estH)) : 0;
     return {
       top: 96,
       bottom: Math.max(84, sheetH),
@@ -348,6 +466,20 @@ function bootstrap(): void {
     setActiveNavTab("map");
     animator.setSelectedVehicle(vehicleNo);
     void busSheet.show(vehicleNo);
+    const match = pendingBuses?.find(
+      (b) => b.vehicle_no.toUpperCase() === vehicleNo.toUpperCase(),
+    );
+    if (match) {
+      map.easeTo({
+        center: [match.lon, match.lat],
+        zoom: Math.max(map.getZoom(), 16.2),
+        pitch: Math.max(map.getPitch(), 50),
+        padding: getTrackPadding(true),
+        duration: 500,
+      });
+    } else if (map.getPitch() < 45) {
+      map.easeTo({ pitch: 50, padding: getTrackPadding(true), duration: 400 });
+    }
   }
 
   async function handleStopAction(
@@ -523,10 +655,20 @@ function bootstrap(): void {
   });
 
   const routeSheet = new RouteSheetController({
-    onRouteLoaded: (detail, dirId) => {
+    onRouteLoaded: (detail, dirId, explicitDirection) => {
       if (layersReady) {
-        drawRouteDetail(map, detail, dirId);
+        drawRouteDetail(map, detail, explicitDirection ? dirId : undefined);
       }
+      if (detail.shapes?.[0]?.coordinates) {
+        animator.setRouteShapeCoords(detail.route_id, detail.shapes[0].coordinates);
+      }
+      applyFocusMode({
+        kind: "route",
+        routeId: detail.route_id,
+        routeNo: detail.route_short_name,
+        directionId: explicitDirection ? dirId : null,
+        showAllBuses: false,
+      });
       activeRouteLabel.textContent = `Route ${detail.route_short_name}`;
       activeRoutePill.classList.remove("hidden");
     },
@@ -566,12 +708,13 @@ function bootstrap(): void {
   });
 
   const planSheet = new PlanSheetController({
-    onShowOptionOnMap: (option) => {
+    onShowOptionOnMap: (option, legIdx) => {
       hideAllSheets();
       setActiveNavTab("map");
       if (layersReady) {
         drawPlanOption(map, option);
       }
+      void refreshPlanFocusBoardable(option, legIdx);
       const routeNames = option.legs.map((l) => l.route_no).join(" → ");
       activeRouteLabel.textContent = `${routeNames} (₹${option.fare.price})`;
       activeRoutePill.classList.remove("hidden");
@@ -621,6 +764,9 @@ function bootstrap(): void {
     onThemeChanged: (theme) => {
       document.documentElement.dataset.theme = theme;
     },
+    onDarkWeightChanged: (weight) => {
+      document.documentElement.dataset.darkWeight = weight;
+    },
     onClassicModeChanged: (classic) => {
       if (classic) document.documentElement.dataset.classic = "1";
       else delete document.documentElement.dataset.classic;
@@ -630,12 +776,17 @@ function bootstrap(): void {
       }
     },
     onEnable3dChanged: (enabled) => {
-      if (layer3d && enable3dFeatureFlag) {
+      if (!enable3dFeatureFlag) return;
+      if (enabled) {
+        void maybeInit3DLayer(true);
+      }
+      if (layer3d) {
         layer3d.setEnabled(enabled);
         if (pendingBuses) animator.ingest(pendingBuses);
       }
     },
     is3dFeatureEnabled: () => enable3dFeatureFlag,
+    getModelSet: () => activeModelSet,
   });
 
   const search = initSearchBar({
@@ -747,7 +898,9 @@ function bootstrap(): void {
   }
 
   langPillBtn.addEventListener("click", () => {
-    setLang(getLang() === "en" ? "kn" : "en");
+    const nextLang = getLang() === "en" ? "kn" : "en";
+    setLang(nextLang);
+    document.documentElement.dataset.lang = nextLang;
     refreshAllLanguageText();
   });
 
@@ -758,10 +911,19 @@ function bootstrap(): void {
     routeSheet.reopenCurrent();
   });
 
+  focusShowAllBtn?.addEventListener("click", () => {
+    if (activeFocusMode.kind === "none") return;
+    applyFocusMode({
+      ...activeFocusMode,
+      showAllBuses: !activeFocusMode.showAllBuses,
+    });
+  });
+
   clearRouteBtn.addEventListener("click", () => {
     if (layersReady) {
       clearRouteLayer(map);
     }
+    applyFocusMode({ kind: "none" });
     activeRoutePill.classList.add("hidden");
     activeRouteLabel.textContent = "";
     routeSheet.hide();
@@ -797,34 +959,54 @@ function bootstrap(): void {
     planSheet.setPickedPoint(which, e.lngLat.lat, e.lngLat.lng);
   });
 
-  function init3DLayer(): void {
-    if (!layersReady || layer3d || !enable3dFeatureFlag) return;
+  function shouldLoad3DNow(forceZoomBypass = false): boolean {
+    if (!layersReady || !metaLoaded || !enable3dFeatureFlag || layer3d || loading3dPromise) {
+      return false;
+    }
+    const qs = new URLSearchParams(window.location.search);
+    if (qs.get("bench") === "1") return true;
+    if (!getEnable3dBuses()) return false;
+    return forceZoomBypass ? map.getZoom() >= 14.5 : map.getZoom() >= 14.5;
+  }
+
+  function maybeInit3DLayer(forceZoomBypass = false): Promise<void> | null {
+    if (!shouldLoad3DNow(forceZoomBypass)) return loading3dPromise;
     const qs = new URLSearchParams(window.location.search);
     const forcedBadManifest = qs.get("force3dFail") === "1";
-    layer3d = new Bus3DCustomLayer({
-      maxBuses: max3dBuses,
-      modelSet: activeModelSet,
-      manifestUrl: forcedBadManifest
-        ? "/assets/models-original/nonexistent.json"
-        : modelManifestUrl,
-      dracoDecoderPath,
-      onCappedDotsChanged: (capped) => animator.setDotFallbackVehicles(capped),
-      onFallback: (reason) => {
-        if (reason === "webgl2_unavailable") {
-          banners.showError(t("fallback_3d_webgl2"), 6500);
-        } else if (reason === "low_fps") {
-          banners.showError(t("fallback_3d_low_fps"), 6500);
-        } else {
-          banners.showError(t("fallback_3d_failed"), 6500);
-        }
+    loading3dPromise = import("./map/bus3dLayer")
+      .then(({ Bus3DCustomLayer }) => {
+        if (!layersReady || layer3d || !enable3dFeatureFlag) return;
+        const effectiveMax =
+          activeModelSet === "private" ? Math.min(max3dBuses || 150, 150) : max3dBuses;
+        layer3d = new Bus3DCustomLayer({
+          maxBuses: effectiveMax,
+          modelSet: activeModelSet,
+          manifestUrl: forcedBadManifest
+            ? "/assets/models-original/nonexistent.json"
+            : modelManifestUrl,
+          dracoDecoderPath,
+          onCappedDotsChanged: (capped) => animator.setDotFallbackVehicles(capped),
+          onFallback: (reason) => {
+            if (reason === "webgl2_unavailable") {
+              banners.showError(t("fallback_3d_webgl2"), 6500);
+            } else if (reason === "low_fps") {
+              banners.showError(t("fallback_3d_low_fps"), 6500);
+            } else {
+              banners.showError(t("fallback_3d_failed"), 6500);
+            }
+            if (pendingBuses) animator.ingest(pendingBuses);
+          },
+        });
+        layer3d.setEnabled(qs.get("bench") === "1" ? true : getEnable3dBuses());
+        layer3d.setReduceMotion(getReduceMotion());
+        map.addLayer(layer3d);
+        animator.attach3DLayer(layer3d, () => mapFilters.getState());
         if (pendingBuses) animator.ingest(pendingBuses);
-      },
-    });
-    layer3d.setEnabled(qs.get("bench") === "1" ? true : getEnable3dBuses());
-    layer3d.setReduceMotion(getReduceMotion());
-    map.addLayer(layer3d);
-    animator.attach3DLayer(layer3d, () => mapFilters.getState());
-    if (pendingBuses) animator.ingest(pendingBuses);
+      })
+      .catch(() => {
+        banners.showError(t("fallback_3d_failed"), 6500);
+      });
+    return loading3dPromise;
   }
 
   let metaLoaded = false;
@@ -842,7 +1024,7 @@ function bootstrap(): void {
     layersReady = true;
     applyBusLayerFilter(map, mapFilters.getState());
     if (metaLoaded) {
-      init3DLayer();
+      void maybeInit3DLayer();
     }
 
     (window as unknown as Record<string, unknown>).__bmtcGet3DStats = () =>
@@ -956,13 +1138,14 @@ function bootstrap(): void {
       const bbox = getVisibleBbox(map);
       const filters = mapFilters.getState();
       const watched = getWatchedBus();
-      const data = await fetchLiveBuses(bbox, controller.signal, {
+      const result = await fetchLiveBusesWithFallback(bbox, controller.signal, {
         types: filters.types,
         route: filters.routeQuery,
         depot: filters.depot,
         includeOutOfService: !filters.inServiceOnly,
         selectedVehicle: trackedVehicleNo ?? watched?.vehicle_no ?? null,
       });
+      const data = result.response;
       if (controller.signal.aborted) return;
       pendingBuses = data.buses;
       if (layersReady) {
@@ -976,6 +1159,11 @@ function bootstrap(): void {
         data.depots,
         data.count,
         data.total_count
+      );
+      banners.setSourceBanner(
+        result.sourceLabel,
+        result.backendDown,
+        result.activeTier !== "backend_api" || data.source === "reclaim_gtfs_rt"
       );
       banners.setStale(data.stale, data.age_seconds);
 
@@ -1003,6 +1191,67 @@ function bootstrap(): void {
     }
   }
 
+  function getVisibleTuple(): [number, number, number, number] {
+    const b = map.getBounds();
+    return [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()];
+  }
+
+  let streamUpdateLatencyMs = 0;
+  const streamClient = new LiveDeltaStreamClient(
+    (ev) => {
+      if (document.hidden || !navigator.onLine) return;
+      streamUpdateLatencyMs = ev.latencyMs;
+      pendingBuses = ev.buses;
+      const filters = mapFilters.getState();
+      if (layersReady) {
+        animator.ingest(ev.buses);
+        applyBusLayerFilter(map, filters);
+      }
+      const inView = streamClient.getCachedBusesInBbox(getVisibleTuple());
+      lastVisibleCount = inView.length;
+      liveCountBadge.textContent = t("buses_in_view", { n: inView.length });
+      mapFilters.updateLiveMeta(
+        ev.counts,
+        undefined,
+        inView.length,
+        ev.totalCount,
+      );
+      banners.setSourceBanner("Live delta stream", false, false);
+      banners.setStale(ev.stale, ev.ageSeconds);
+      if (trackedVehicleNo) {
+        const match = ev.buses.find((b) => b.vehicle_no === trackedVehicleNo);
+        if (match) {
+          map.easeTo({
+            center: [match.lon, match.lat],
+            padding: getTrackPadding(),
+            duration: 650,
+          });
+        }
+      }
+      const watched = getWatchedBus();
+      if (watched) void checkWatchedBusAlert();
+      else watchBanner.classList.add("hidden");
+    },
+    () => {
+      // Fallback to regular polling when SSE is unavailable (e.g. serverless Vercel)
+      startPolling();
+      void refreshLiveBuses();
+    },
+  );
+
+  if (launchParams.get("perf") === "1") {
+    const perfBox = document.createElement("div");
+    perfBox.id = "perf-overlay";
+    perfBox.style.cssText =
+      "position:fixed;top:64px;right:12px;z-index:45;background:rgba(15,23,42,0.9);color:#e2e8f0;padding:8px 10px;border-radius:10px;border:1.5px solid #475569;font:500 11.5px/1.35 ui-monospace,monospace;pointer-events:none;box-shadow:0 3px 0 #020617;";
+    document.body.appendChild(perfBox);
+    window.setInterval(() => {
+      const p = animator.getPerfMetrics();
+      const s = streamClient.getMetrics();
+      perfBox.textContent = `FPS ${p.fps} | Draw ${p.drawCalls} | Buses ${p.busesLoaded} | Cells ${s.activeCells} | ${(s.bytesPerSec / 1024).toFixed(1)} KB/s | ${streamUpdateLatencyMs}ms`;
+    }, 500);
+  }
+
   function startPolling(): void {
     if (pollTimer !== null) return;
     pollTimer = window.setInterval(() => {
@@ -1011,6 +1260,7 @@ function bootstrap(): void {
   }
 
   function stopPolling(): void {
+    streamClient.close();
     if (pollTimer !== null) {
       window.clearInterval(pollTimer);
       pollTimer = null;
@@ -1021,14 +1271,35 @@ function bootstrap(): void {
     }
   }
 
+  function syncViewportFeed(): void {
+    if (document.hidden || !navigator.onLine) return;
+    const ctr = map.getCenter();
+    const flt = mapFilters.getState();
+    const bboxTuple = getVisibleTuple();
+    if (streamClient.isSupportedAndActive()) {
+      const cached = streamClient.getCachedBusesInBbox(bboxTuple);
+      if (cached.length > 0 && layersReady) {
+        liveCountBadge.textContent = t("buses_in_view", { n: cached.length });
+        mapFilters.updateLiveMeta(undefined, undefined, cached.length, Math.max(cached.length, lastVisibleCount));
+      }
+      streamClient.updateViewport(
+        bboxTuple,
+        [ctr.lng, ctr.lat],
+        !flt.inServiceOnly,
+      );
+    } else {
+      void refreshLiveBuses();
+    }
+  }
+
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) {
       stopPolling();
       animator.setPaused(true);
     } else {
       animator.setPaused(false);
-      void refreshLiveBuses();
-      startPolling();
+      syncViewportFeed();
+      if (!streamClient.isSupportedAndActive()) startPolling();
     }
   });
 
@@ -1040,26 +1311,32 @@ function bootstrap(): void {
     }
   });
 
+  map.on("zoomend", () => {
+    void maybeInit3DLayer();
+  });
+
   map.on("moveend", () => {
     if (moveEndTimer !== null) window.clearTimeout(moveEndTimer);
     moveEndTimer = window.setTimeout(() => {
-      void refreshLiveBuses();
-    }, 200);
+      syncViewportFeed();
+    }, 150);
   });
 
   if (!document.hidden) {
-    void refreshLiveBuses();
-    startPolling();
+    syncViewportFeed();
+    if (!streamClient.isSupportedAndActive()) startPolling();
   }
 
   void fetchMetaConfig()
     .then((meta) => {
       enable3dFeatureFlag = meta.enable_3d_buses;
       max3dBuses = meta.max_3d_buses || 400;
-      if (!devPrivateOverride) {
-        activeModelSet = meta.model_set === "private" ? "private" : "original";
-        modelManifestUrl =
-          meta.model_manifest_url || "/assets/models-original/models.json";
+      if (!devParamModelSet) {
+        activeModelSet =
+          isLocalHost && meta.model_set === "private" ? "private" : activeModelSet === "private" && isLocalHost ? "private" : "original";
+        if (activeModelSet === "original") {
+          modelManifestUrl = meta.model_manifest_url || "/assets/models-original/models.json";
+        }
       }
       dracoDecoderPath = meta.draco_decoder_path || "/assets/draco/";
       syncPrivateBadge();
@@ -1069,11 +1346,35 @@ function bootstrap(): void {
     })
     .finally(() => {
       metaLoaded = true;
-      init3DLayer();
+      void maybeInit3DLayer();
       if (!enable3dFeatureFlag && layer3d) {
         layer3d.setEnabled(false);
         if (pendingBuses) animator.ingest(pendingBuses);
       }
+    });
+
+  let seenDbHash: string | null = null;
+  void fetchVersionInfo()
+    .then((ver) => {
+      if (!ver.db_available) {
+        banners.setVersionWarning(
+          "Static schedule database is not attached on this host — live buses work via fallback; search/planner require backend DB."
+        );
+      } else if (ver.db_build_hash) {
+        const stored = sessionStorage.getItem("bmtc_db_hash");
+        if (stored && stored !== ver.db_build_hash) {
+          banners.setVersionWarning(
+            "Timetable data updated on server — reload to sync cached stops."
+          );
+        } else {
+          banners.setVersionWarning(null);
+        }
+        seenDbHash = ver.db_build_hash;
+        sessionStorage.setItem("bmtc_db_hash", seenDbHash);
+      }
+    })
+    .catch(() => {
+      // Backend version check optional in offline/proxy mode
     });
 
   if (window.location.hash.startsWith("#plan=")) {

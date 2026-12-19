@@ -1,5 +1,9 @@
 import { APP_CONFIG } from "../config";
 import { t } from "../i18n";
+import {
+  LiveReliabilityChain,
+  type LiveFetchResult,
+} from "./liveFallback";
 import type {
   BusDetailResponse,
   DirectRoutesResponse,
@@ -18,7 +22,10 @@ import type {
   StopArrivalsResponse,
   StopsGeoJSON,
   TimetableResponse,
+  VersionResponse,
 } from "../types/api";
+
+const liveChain = new LiveReliabilityChain();
 
 export class ApiError extends Error {
   status: number;
@@ -344,6 +351,15 @@ export function fetchMetaConfig(
   });
 }
 
+export function fetchVersionInfo(
+  signal?: AbortSignal
+): Promise<VersionResponse> {
+  return fetchJson<VersionResponse>("/api/version", {
+    signal,
+    timeoutMs: 6000,
+  });
+}
+
 export interface LiveFilterParams {
   types?: string[];
   route?: string;
@@ -352,11 +368,10 @@ export interface LiveFilterParams {
   selectedVehicle?: string | null;
 }
 
-export function fetchLiveBuses(
+function buildLiveQueryParams(
   bbox: [number, number, number, number],
-  signal?: AbortSignal,
   filters?: LiveFilterParams
-): Promise<LiveResponse> {
+): URLSearchParams {
   const qs = new URLSearchParams({
     bbox: bbox.map((v) => v.toFixed(5)).join(","),
   });
@@ -375,8 +390,23 @@ export function fetchLiveBuses(
   if (filters?.selectedVehicle) {
     qs.set("selected_vehicle", filters.selectedVehicle);
   }
-  return fetchJson<LiveResponse>(`/api/live?${qs.toString()}`, {
-    signal,
-    timeoutMs: 10000,
-  });
+  return qs;
+}
+
+export function fetchLiveBusesWithFallback(
+  bbox: [number, number, number, number],
+  signal?: AbortSignal,
+  filters?: LiveFilterParams
+): Promise<LiveFetchResult> {
+  const qs = buildLiveQueryParams(bbox, filters);
+  return liveChain.fetchLiveWithFallback(bbox, qs, APP_CONFIG.apiBaseUrl, signal);
+}
+
+export async function fetchLiveBuses(
+  bbox: [number, number, number, number],
+  signal?: AbortSignal,
+  filters?: LiveFilterParams
+): Promise<LiveResponse> {
+  const result = await fetchLiveBusesWithFallback(bbox, signal, filters);
+  return result.response;
 }

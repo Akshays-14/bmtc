@@ -7,6 +7,7 @@ const WALK_SOURCE_ID = "selected-plan-walks";
 const STOP_SOURCE_ID = "selected-route-stops";
 const LINE_OUTLINE_LAYER_ID = "selected-route-outline";
 const LINE_LAYER_ID = "selected-route-line";
+const LINE_LABEL_LAYER_ID = "selected-route-line-labels";
 const WALK_LAYER_ID = "selected-plan-walk-line";
 const STOP_LAYER_ID = "selected-route-stops-circle";
 
@@ -42,9 +43,18 @@ export function initRouteLayer(
       source: LINE_SOURCE_ID,
       layout: { "line-join": "round", "line-cap": "round" },
       paint: {
-        "line-color": "#ffffff",
-        "line-width": 7,
-        "line-opacity": 0.9,
+        "line-color": [
+          "match",
+          ["get", "direction_id"],
+          1,
+          "#22d3ee",
+          2,
+          "#34d399",
+          "#a855f7",
+        ],
+        "line-width": 11,
+        "line-blur": 4,
+        "line-opacity": 0.52,
       },
     },
     beforeId
@@ -64,10 +74,33 @@ export function initRouteLayer(
           "#0284c7",
           2,
           "#059669",
-          "#2563eb",
+          "#7c3aed",
         ],
-        "line-width": 4.2,
-        "line-opacity": 0.95,
+        "line-width": 4.4,
+        "line-opacity": 0.96,
+      },
+    },
+    beforeId
+  );
+
+  map.addLayer(
+    {
+      id: LINE_LABEL_LAYER_ID,
+      type: "symbol",
+      source: LINE_SOURCE_ID,
+      layout: {
+        "symbol-placement": "line",
+        "symbol-spacing": 240,
+        "text-field": ["coalesce", ["get", "route_no"], ""],
+        "text-size": 11.5,
+        "text-max-angle": 35,
+        "text-allow-overlap": false,
+        "text-ignore-placement": false,
+      },
+      paint: {
+        "text-color": "#0f172a",
+        "text-halo-color": "#fef08a",
+        "text-halo-width": 2.2,
       },
     },
     beforeId
@@ -158,6 +191,7 @@ export function drawRouteDetail(
           shape_id: s.shape_id,
           direction_id: s.direction_id,
           headsign: s.headsign,
+          route_no: detail.route_short_name,
         },
       })),
     });
@@ -225,7 +259,7 @@ export function drawPlanOption(map: MapLibreMap, option: PlanOption): void {
     lineFeatures.push({
       type: "Feature",
       geometry: { type: "LineString", coordinates: leg.coordinates },
-      properties: { direction_id: idx === 0 ? 0 : 2 },
+      properties: { direction_id: idx === 0 ? 0 : 2, route_no: leg.route_no },
     });
 
     for (const st of [leg.board_stop, leg.alight_stop]) {

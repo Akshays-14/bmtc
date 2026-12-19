@@ -1,0 +1,23 @@
+name: Uptime & Integrity Check
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+
+jobs:
+  check-live-endpoints:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install httpx
+        run: pip install httpx
+      - name: Run smoke test against Vercel frontend + live proxy
+        env:
+          FRONTEND_URL: ${{ vars.BMTC_FRONTEND_URL || 'https://bmtc-theta.vercel.app' }}
+          BACKEND_URL: ${{ vars.BMTC_BACKEND_URL || '' }}
+        run: |
+          python scripts/smoke_test.py --base-url "${BACKEND_URL:-$FRONTEND_URL}" --frontend-url "$FRONTEND_URL"
